@@ -437,6 +437,12 @@ function Workspace({ orgId, name }: { orgId: string; name: string }) {
               <p className="text-ink-soft">
                 Accepted {n(r.accepted_quantity)} · still open {n(r.remaining_quantity)}
               </p>
+              {Number(r.received_shortfall_quantity) > 0 && (
+                <p className="text-chili" data-testid={`ngo-request-shortfall-${r.id}`}>
+                  Receipt shortfall {n(r.received_shortfall_quantity)} {r.unit_code}:{' '}
+                  {r.status_reason}
+                </p>
+              )}
             </div>
             {r.status === 'OPEN' && <IncreaseButton r={r} orgId={orgId} onDone={reqs.reload} />}
             <Badge

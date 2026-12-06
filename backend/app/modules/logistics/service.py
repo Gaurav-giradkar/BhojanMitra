@@ -19,6 +19,7 @@ from app.modules.allocations.service import (
     _notify,
     _now,
     _q,
+    reconcile_request_after_receipt,
     require_verified_provenance,
     reserved_items,
 )
@@ -209,9 +210,13 @@ def assign(db: Session, admin: Principal, tid: uuid.UUID, vid: uuid.UUID, reason
     if mine & {t.donor_organization_id, t.recipient_organization_id}:
         raise AppError("CONFLICT_OF_INTEREST", "Admins cannot assign tasks involving their own organization.", 403)
     _verified_allocation(db, t)
-    v = db.get(VolunteerProfile, vid)
+    v = db.scalars(select(VolunteerProfile).where(VolunteerProfile.id == vid).with_for_update()).first()
     if v is None or v.verification_status != "ACTIVE":
         raise _conflict("VOLUNTEER_NOT_ACTIVE", "Only verified, active volunteers can be assigned.")
+    if v.availability_status == "UNAVAILABLE":
+        raise _conflict("VOLUNTEER_UNAVAILABLE", "This volunteer has marked themselves unavailable.")
+    if t.volunteer_profile_id == vid:
+        raise _conflict("ALREADY_ASSIGNED", "This volunteer is already assigned to the task.")
     if v.user_id == admin.user.id:
         raise AppError("CONFLICT_OF_INTEREST", "Admins cannot assign tasks to themselves.", 403)
     vol_demo = db.get(User, v.user_id).is_demo  # type: ignore[union-attr]
@@ -388,6 +393,7 @@ def confirm_receipt(db: Session, p: Principal, org_id: uuid.UUID, tid: uuid.UUID
     _notify(db, org_managers(db, t.donor_organization_id) | active_admins(db), "RECEIPT_CONFIRMED", "pickup_task", t.id,
             "Food received by NGO", "The NGO confirmed received quantities.")  # fmt: skip
     db.flush()
+    reconcile_request_after_receipt(db, p, a.request_id)
     return task_dict(db, t)
 
 

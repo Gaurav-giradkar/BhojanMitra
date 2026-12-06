@@ -1,8 +1,9 @@
 import uuid
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Header
+from fastapi import APIRouter, Depends, Header, Query
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from app.core.idempotency import run_idempotent
@@ -216,8 +217,52 @@ def admin_authorize(
 
 
 @router.get("/admin/allocations/legacy-unresolved")
-def admin_legacy_unresolved(_: Principal = Depends(require_admin), db: Session = Depends(get_db)) -> dict:
-    return envelope(provenance.list_unresolved(db))
+def admin_legacy_unresolved(
+    _: Principal = Depends(require_admin),
+    db: Session = Depends(get_db),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=100),
+) -> dict:
+    data = provenance.list_unresolved(db, page, page_size)
+    return envelope(data, page=page, page_size=page_size, total=provenance.count_unresolved(db))
+
+
+class CompatibilityIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    donation_category_code: str = Field(min_length=1, max_length=40)
+    request_category_code: str = Field(min_length=1, max_length=40)
+    policy_reference: str = Field(min_length=3, max_length=2000)
+
+
+class CompatibilityStateIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    is_active: bool
+    reason: str = Field(min_length=1, max_length=2000)
+
+
+@router.get("/admin/category-compatibility")
+def admin_list_compat(_: Principal = Depends(require_admin), db: Session = Depends(get_db)) -> dict:
+    return envelope(svc.list_compat(db))
+
+
+@router.post("/admin/category-compatibility", status_code=201)
+def admin_create_compat(
+    payload: CompatibilityIn, admin: Principal = Depends(require_admin), db: Session = Depends(get_db)
+) -> dict:
+    data = svc.create_compat(db, admin, payload.donation_category_code, payload.request_category_code,
+                             payload.policy_reference)  # fmt: skip
+    db.commit()
+    return envelope(data)
+
+
+@router.post("/admin/category-compatibility/{pair_id}/state")
+def admin_compat_state(
+    pair_id: uuid.UUID, payload: CompatibilityStateIn, admin: Principal = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> dict:  # fmt: skip
+    data = svc.set_compat_active(db, admin, pair_id, payload.is_active, payload.reason)
+    db.commit()
+    return envelope(data)
 
 
 @router.post("/admin/allocations/{allocation_id}/resolve-provenance")

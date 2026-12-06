@@ -3,7 +3,7 @@
 import uuid
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.errors import AppError
@@ -45,10 +45,15 @@ def _receipt_dict(r: ReceiptItem, i: DonationItem) -> dict[str, Any]:
             **{k: (_q(getattr(r, k)) if getattr(r, k) is not None else None) for k in _RECEIPT_FIELDS}}  # fmt: skip
 
 
-def list_unresolved(db: Session) -> list[dict[str, Any]]:
+def count_unresolved(db: Session) -> int:
+    return db.scalar(select(func.count()).select_from(Allocation)
+                     .where(Allocation.provenance_status == "LEGACY_UNRESOLVED")) or 0  # fmt: skip
+
+
+def list_unresolved(db: Session, page: int = 1, page_size: int = 50) -> list[dict[str, Any]]:
     out = []
     rows = db.scalars(select(Allocation).where(Allocation.provenance_status == "LEGACY_UNRESOLVED")
-                      .order_by(Allocation.created_at).limit(200))  # fmt: skip
+                      .order_by(Allocation.created_at, Allocation.id).offset((page - 1) * page_size).limit(page_size))  # fmt: skip
     for a in rows:
         d = donations._get(db, a.donation_id, None)
         task = db.scalar(select(PickupTask).where(PickupTask.allocation_id == a.id))

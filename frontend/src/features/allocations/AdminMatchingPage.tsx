@@ -9,12 +9,26 @@ import { newIdempotencyKey, useApiQuery } from '../../lib/useApi';
 import { fmtDate, qtyText } from '../donations/labels';
 import { ErrorBanner } from './actions';
 import { useAction } from './useAction';
-import { bucketItems, fromMilli, ItemReservationPicker, suggest, toMilli } from './ItemReservationPicker';
+import {
+  bucketItems,
+  fromMilli,
+  ItemReservationPicker,
+  suggest,
+  toMilli,
+} from './ItemReservationPicker';
 import type { Candidate, ItemAvailability, MatchableDonation } from './types';
 
 const n = (v: string) => Number(v).toString();
 
-function OfferForm({ c, donationId, items }: { c: Candidate; donationId: string; items: ItemAvailability[] }) {
+function OfferForm({
+  c,
+  donationId,
+  items,
+}: {
+  c: Candidate;
+  donationId: string;
+  items: ItemAvailability[];
+}) {
   const navigate = useNavigate();
   const pool = bucketItems(items, c.donation_category_code, c.unit_code);
   const [win, setWin] = useState(c.capacity_windows[0]?.id ?? '');

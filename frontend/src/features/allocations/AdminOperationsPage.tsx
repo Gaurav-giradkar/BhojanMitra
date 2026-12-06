@@ -6,6 +6,7 @@ import { useAction } from './useAction';
 import { ReservedItemsLine } from './ReservedItemsLine';
 import { AdminLogistics } from '../logistics/AdminLogistics';
 import { LegacyProvenancePanel } from './LegacyProvenancePanel';
+import { CompatibilityPanel } from './CompatibilityPanel';
 import { Link, useLocation } from 'react-router-dom';
 import { Badge } from '../../components/ui/Badge';
 import { PageHeader } from '../../components/ui/PageHeader';
@@ -259,6 +260,7 @@ export function AdminOperationsPage() {
         />
       </div>
       <LegacyProvenancePanel />
+      <CompatibilityPanel />
       <AdminLogistics />
       <p className="text-sm">
         <Link

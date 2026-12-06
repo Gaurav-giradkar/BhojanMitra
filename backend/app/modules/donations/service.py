@@ -4,8 +4,8 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from geoalchemy2.functions import ST_X, ST_Y
 from geoalchemy2.elements import WKTElement
+from geoalchemy2.functions import ST_X, ST_Y
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 

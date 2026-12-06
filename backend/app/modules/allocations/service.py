@@ -99,6 +99,54 @@ def _reserved(db: Session, col, value) -> Decimal:  # type: ignore[no-untyped-de
     return _sum(db, col == value, Allocation.status.in_(RESERVING))
 
 
+def request_shortfall(db: Session, rid: uuid.UUID) -> Decimal:
+    """Accepted-but-not-received quantity of a request's completed deliveries (allocated minus accepted at receipt).
+
+    Rejected or unaccounted food must never count towards fulfilling the NGO's demand.
+    """
+    from app.modules.logistics.models import PickupTask, ReceiptItem  # local import avoids a module cycle
+
+    accepted_at_receipt = (select(func.coalesce(func.sum(ReceiptItem.accepted_quantity), 0))
+                           .where(ReceiptItem.task_id == PickupTask.id).correlate(PickupTask).scalar_subquery())  # fmt: skip
+    gap = db.scalar(select(func.coalesce(func.sum(Allocation.quantity_value - accepted_at_receipt), 0))
+                    .join(PickupTask, PickupTask.allocation_id == Allocation.id)
+                    .where(Allocation.request_id == rid, Allocation.status == "ACCEPTED",
+                           PickupTask.status == "RECEIVED"))  # fmt: skip
+    return max(gap or ZERO, ZERO)
+
+
+def request_committed(db: Session, rid: uuid.UUID) -> Decimal:
+    """Offered + accepted quantity still counting towards a request, net of receipt shortfalls."""
+    return _reserved(db, Allocation.request_id, rid) - request_shortfall(db, rid)
+
+
+def reconcile_request_after_receipt(db: Session, p: Principal, rid: uuid.UUID) -> None:
+    """Reopens a FULFILLED request when a receipt shortfall means its demand is no longer met."""
+    r = db.scalars(select(NgoFoodRequest).where(NgoFoodRequest.id == rid).with_for_update()).one()
+    short = request_shortfall(db, rid)
+    if short <= 0 or r.status != "FULFILLED":
+        return
+    accepted = _sum(db, Allocation.request_id == rid, Allocation.status == "ACCEPTED") - short
+    if accepted >= r.quantity_value:
+        return
+    other_open = db.scalar(select(func.count()).select_from(NgoFoodRequest).where(
+        NgoFoodRequest.recipient_organization_id == r.recipient_organization_id, NgoFoodRequest.status == "OPEN",
+        NgoFoodRequest.food_category_code == r.food_category_code, NgoFoodRequest.unit_code == r.unit_code))  # fmt: skip
+    note = f"Receipt shortfall of {_q(short)} {r.unit_code}; demand is not fully met."
+    if other_open:  # one open request per bucket: keep FULFILLED but make the shortfall explicit
+        r.status_reason = note + " Another open request already covers this category and unit."
+        action = "NGO_REQUEST_SHORTFALL_RECORDED"
+    else:
+        r.status, r.status_reason = "OPEN", note + " Reopened automatically."
+        action = "NGO_REQUEST_REOPENED"
+    record_audit(db, action=action, entity_type="ngo_food_request", entity_id=r.id, actor_user_id=p.user.id,
+                 actor_type="USER", before={"status": "FULFILLED"},
+                 after={"status": r.status, "shortfall_quantity": _q(short)}, reason=note)  # fmt: skip
+    _notify(db, org_managers(db, r.recipient_organization_id), "REQUEST_SHORTFALL", "ngo_food_request", r.id,
+            "Request not fully met after receipt", r.status_reason)  # fmt: skip
+    db.flush()
+
+
 # ---------- item-level reservations ----------
 
 
@@ -215,7 +263,8 @@ def increase_request(db: Session, p: Principal, org_id: uuid.UUID, rid: uuid.UUI
 
 
 def request_dict(db: Session, r: NgoFoodRequest, org_name: str | None = None) -> dict[str, Any]:
-    reserved = _reserved(db, Allocation.request_id, r.id)
+    short = request_shortfall(db, r.id)
+    reserved = _reserved(db, Allocation.request_id, r.id) - short
     accepted = _sum(db, Allocation.request_id == r.id, Allocation.status == "ACCEPTED")
     return {
         "id": str(r.id), "recipient_organization_id": str(r.recipient_organization_id),
@@ -223,6 +272,7 @@ def request_dict(db: Session, r: NgoFoodRequest, org_name: str | None = None) ->
         "quantity_value": _q(r.quantity_value), "unit_code": r.unit_code, "required_by": _iso(r.required_by),
         "notes": r.notes, "status": r.status, "status_reason": r.status_reason,
         "offered_or_accepted_quantity": _q(reserved), "accepted_quantity": _q(accepted),
+        "received_shortfall_quantity": _q(short),
         "remaining_quantity": _q(max(r.quantity_value - reserved, ZERO)), "created_at": _iso(r.created_at),
     }  # fmt: skip
 
@@ -321,6 +371,56 @@ def compatible_pairs(db: Session) -> set[tuple[str, str]]:
 
 def is_compatible(pairs: set[tuple[str, str]], donation_cat: str, request_cat: str) -> bool:
     return donation_cat == request_cat or (donation_cat, request_cat) in pairs
+
+
+# ---------- admin: category compatibility (explicit, directional pairs) ----------
+
+
+def compat_dict(c: FoodCategoryCompatibility) -> dict[str, Any]:
+    return {"id": str(c.id), "donation_category_code": c.donation_category_code,
+            "request_category_code": c.request_category_code, "is_active": c.is_active,
+            "policy_reference": c.policy_reference, "updated_at": _iso(c.updated_at)}  # fmt: skip
+
+
+def list_compat(db: Session) -> list[dict[str, Any]]:
+    rows = db.scalars(select(FoodCategoryCompatibility).order_by(FoodCategoryCompatibility.donation_category_code,
+                                                                 FoodCategoryCompatibility.request_category_code))  # fmt: skip
+    return [compat_dict(c) for c in rows]
+
+
+def create_compat(db: Session, admin: Principal, donation_cat: str, request_cat: str, policy_reference: str) -> dict:
+    if donation_cat == request_cat:
+        raise _invalid("request_category_code", "Same-category matching is always allowed and needs no pair.")
+    for field, code in (("donation_category_code", donation_cat), ("request_category_code", request_cat)):
+        cat = db.get(FoodCategory, code)
+        if cat is None or not cat.is_active:
+            raise _invalid(field, "Unknown or inactive food category.")
+    exists = db.scalar(select(FoodCategoryCompatibility).where(
+        FoodCategoryCompatibility.donation_category_code == donation_cat,
+        FoodCategoryCompatibility.request_category_code == request_cat).with_for_update())  # fmt: skip
+    if exists is not None:
+        raise _conflict("COMPATIBILITY_EXISTS", "This pair already exists; activate or deactivate it instead.")
+    c = FoodCategoryCompatibility(donation_category_code=donation_cat, request_category_code=request_cat,
+                                  policy_reference=policy_reference)  # fmt: skip
+    db.add(c)
+    db.flush()
+    record_audit(db, action="CATEGORY_COMPATIBILITY_CREATED", entity_type="food_category_compatibility", entity_id=c.id,
+                 actor_user_id=admin.user.id, actor_type="ADMIN", after=compat_dict(c), reason=policy_reference)  # fmt: skip
+    return compat_dict(c)
+
+
+def set_compat_active(db: Session, admin: Principal, cid: uuid.UUID, active: bool, reason: str) -> dict:
+    c = db.scalars(select(FoodCategoryCompatibility).where(FoodCategoryCompatibility.id == cid).with_for_update()).first()
+    if c is None:
+        raise AppError("RESOURCE_NOT_FOUND", "Compatibility pair not found.", 404)
+    if c.is_active == active:
+        raise _conflict("INVALID_STATE_TRANSITION", f"The pair is already {'active' if active else 'inactive'}.")
+    before, c.is_active = c.is_active, active
+    db.flush()
+    record_audit(db, action="CATEGORY_COMPATIBILITY_" + ("ACTIVATED" if active else "DEACTIVATED"),
+                 entity_type="food_category_compatibility", entity_id=c.id, actor_user_id=admin.user.id,
+                 actor_type="ADMIN", before={"is_active": before}, after={"is_active": active}, reason=reason)  # fmt: skip
+    return compat_dict(c)
 
 
 def bucket_remaining(db: Session, d: Donation) -> dict[tuple[str, str], Decimal]:
@@ -540,7 +640,7 @@ def authorize(db: Session, admin: Principal, body: AllocationIn) -> dict[str, An
     if selected is None:
         selected = _default_items(db, d, cat, r.unit_code, qty)
     _check_item_reservations(db, d, selected, cat, qty)
-    if qty > r.quantity_value - _reserved(db, Allocation.request_id, r.id):
+    if qty > r.quantity_value - request_committed(db, r.id):
         raise _conflict("DEMAND_EXCEEDED", "The quantity exceeds the NGO's remaining requirement.")
     if (w.organization_id != r.recipient_organization_id or w.status != "ACTIVE" or w.unit_code != r.unit_code
             or w.ends_at <= now or w.starts_at >= d.available_until or w.ends_at <= d.available_from):  # fmt: skip
@@ -607,7 +707,7 @@ def accept(db: Session, p: Principal, org_id: uuid.UUID, aid: uuid.UUID, reason:
     create_task_for(db, a)
     donations._event(db, d, "ALLOCATION_ACCEPTED", p, data={"allocation_id": str(a.id)})
     r = db.scalars(select(NgoFoodRequest).where(NgoFoodRequest.id == a.request_id).with_for_update()).one()
-    if _sum(db, Allocation.request_id == r.id, Allocation.status == "ACCEPTED") >= r.quantity_value:
+    if _sum(db, Allocation.request_id == r.id, Allocation.status == "ACCEPTED") - request_shortfall(db, r.id) >= r.quantity_value:
         r.status = "FULFILLED"
     users = org_managers(db, a.donor_organization_id) | {d.created_by} | org_managers(db, a.recipient_organization_id)
     _notify(db, users, "CONNECTION_CONFIRMED", "connection", c.id, f"Donor–NGO connection confirmed: {d.reference}",

@@ -6,16 +6,18 @@ the source of truth and is not modified by implementation work.
 
 ## Status
 
-**M1 Foundation** ✅ · **M2 Firebase Authentication & identity** ✅ · **M3 UI shell, organization onboarding & admin verification** ✅. Donation/matching modules not started.
+Foundation, Firebase identity, organization onboarding/verification, donations + eligibility, NGO demand,
+matching/allocation (item-level provenance, M0), volunteer logistics with OTP handover, receipt reconciliation,
+inventory ledger, distribution, incidents/quarantine and in-app notifications are implemented.
+Verification status is tracked per milestone in `memory/PRD.md`; live Firebase sign-in is not configured in this
+environment, so browser end-to-end flows are not verified here.
 
 | Area | State |
 |---|---|
-| Backend (FastAPI modular monolith) | Running; `/api/v1/health`, `/api/v1/ready`, OpenAPI at `/api/v1/docs` |
-| PostgreSQL 15 + PostGIS 3.3 | Running locally; migration `0001` enables `postgis`, `pgcrypto`, `citext` |
-| SQLAlchemy 2 + Alembic | Configured (naming conventions, GeoAlchemy2 helpers) |
-| Firebase Authentication | Project `bhojanmitra-4b958`; Email/Password + Google sign-in; Admin SDK verifies ID tokens (revocation/disabled checks); identities mapped to PostgreSQL `users` |
-| Frontend (React + Vite + TypeScript + Tailwind) | App shell + live system-status page |
-| Business modules (donations, demand, allocation, …) | Not started — empty module packages only |
+| Backend (FastAPI modular monolith) | `/api/v1/*`; OpenAPI at `/api/v1/docs` |
+| PostgreSQL 15 + PostGIS 3.3 | Migrations `0001`–`0013` |
+| Firebase Authentication | Admin SDK verifies ID tokens; requires `FIREBASE_*` / `VITE_FIREBASE_*` configuration |
+| Frontend (React + Vite + TypeScript + Tailwind) | Role-based shell, donor / NGO / volunteer / admin workspaces |
 
 ## Repository layout
 
@@ -145,6 +147,9 @@ alembic upgrade head                       # apply
 alembic revision --autogenerate -m "..."   # after adding models to app/db/models.py
 alembic downgrade -1                       # roll back one
 ```
+
+`scripts/verify_migrations.sh` (with `MIG_DB_URL` pointing to a throwaway database that already holds data at
+head) round-trips `0013 → 0010 → 0013` and reports the conservative item-provenance backfill results.
 
 PostGIS is not a trusted extension: on managed hosts a superuser must run `CREATE EXTENSION postgis` (migration
 `0001` uses `IF NOT EXISTS`).

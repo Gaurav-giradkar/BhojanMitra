@@ -64,3 +64,17 @@ def mark_read(
         n.read_at = datetime.now(UTC)
         db.commit()
     return envelope(_out(n))
+
+
+@router.post("/notifications/read-all")
+def mark_all_read(principal: Principal = Depends(get_current_principal), db: Session = Depends(get_db)) -> dict:
+    rows = db.scalars(
+        select(Notification)
+        .where(Notification.recipient_user_id == principal.user.id, Notification.read_at.is_(None))
+        .with_for_update()
+    ).all()
+    now = datetime.now(UTC)
+    for n in rows:
+        n.read_at = now
+    db.commit()
+    return envelope({"marked_read": len(rows)})

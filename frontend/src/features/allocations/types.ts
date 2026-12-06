@@ -33,6 +33,7 @@ export interface NgoRequest {
   status_reason: string | null;
   offered_or_accepted_quantity: string;
   accepted_quantity: string;
+  received_shortfall_quantity: string;
   remaining_quantity: string;
   created_at: string;
 }
@@ -151,7 +152,11 @@ export interface MatchableDonation {
   eligibility_result: string | null;
   review_status: string | null;
   items: ItemAvailability[];
-  legacy_unresolved_by_category: { food_category_code: string; unit_code: string; quantity: string }[];
+  legacy_unresolved_by_category: {
+    food_category_code: string;
+    unit_code: string;
+    quantity: string;
+  }[];
 }
 
 export interface Overview {

@@ -65,13 +65,15 @@ export function App() {
                 path="/donor/donations/:id/edit"
                 element={guard(<DonationFormPage />, 'donor')}
               />
-              {WORKSPACES.filter((w) => !['admin', 'donor', 'ngo', 'volunteer'].includes(w.id)).map((w) => (
-                <Route
-                  key={w.id}
-                  path={w.path}
-                  element={guard(<WorkspacePendingPage workspace={w} />, w.id)}
-                />
-              ))}
+              {WORKSPACES.filter((w) => !['admin', 'donor', 'ngo', 'volunteer'].includes(w.id)).map(
+                (w) => (
+                  <Route
+                    key={w.id}
+                    path={w.path}
+                    element={guard(<WorkspacePendingPage workspace={w} />, w.id)}
+                  />
+                ),
+              )}
               <Route path="/admin" element={guard(<AdminOperationsPage />, 'admin')} />
               <Route path="/admin/eligibility" element={guard(<AdminEligibilityPage />, 'admin')} />
               <Route path="/admin/matching/:id" element={guard(<AdminMatchingPage />, 'admin')} />

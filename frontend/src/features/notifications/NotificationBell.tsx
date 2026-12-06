@@ -66,7 +66,23 @@ export function NotificationBell() {
           className="fixed inset-x-4 top-14 z-40 sm:absolute sm:inset-x-auto sm:right-0 sm:top-auto sm:mt-2 sm:w-[22rem] overflow-hidden rounded-xl border border-line bg-card shadow-lg"
           data-testid="notifications-panel"
         >
-          <p className="border-b border-line px-4 py-3 text-sm font-semibold">Notifications</p>
+          <div className="flex items-center justify-between border-b border-line px-4 py-3">
+            <p className="text-sm font-semibold">Notifications</p>
+            {unread > 0 && (
+              <button
+                type="button"
+                className="text-xs font-semibold underline"
+                onClick={() =>
+                  void apiRequest('/notifications/read-all', { method: 'POST' })
+                    .catch(() => undefined)
+                    .then(reload)
+                }
+                data-testid="notifications-mark-all-read"
+              >
+                Mark all read
+              </button>
+            )}
+          </div>
           {q.error ? (
             <p className="px-4 py-6 text-sm text-chili">
               Could not load notifications ({q.error.code}).

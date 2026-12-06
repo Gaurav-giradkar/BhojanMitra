@@ -40,9 +40,18 @@ export interface Task {
     reserved_quantity: string;
     unit_code: string;
     declared_use_by_at: string | null;
-    receipt: Record<'presented_quantity' | 'accepted_quantity' | 'rejected_quantity' | 'unaccounted_quantity', string | null> | null;
+    receipt: Record<
+      'presented_quantity' | 'accepted_quantity' | 'rejected_quantity' | 'unaccounted_quantity',
+      string | null
+    > | null;
   }[];
-  timeline: { event_type: string; to_status: string | null; actor_type: string; note: string | null; created_at: string }[];
+  timeline: {
+    event_type: string;
+    to_status: string | null;
+    actor_type: string;
+    note: string | null;
+    created_at: string;
+  }[];
 }
 
 export interface Lot {
