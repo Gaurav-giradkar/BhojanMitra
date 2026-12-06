@@ -4,6 +4,7 @@ import { Button } from '../../components/ui/Button';
 import { PageHeader } from '../../components/ui/PageHeader';
 import { Banner, Card, EmptyState, ErrorState, Skeleton } from '../../components/ui/Surface';
 import { useApiQuery } from '../../lib/useApi';
+import { ConnectionsCard } from '../allocations/ConnectionsCard';
 import { DonationRows, DonationStatusBadge } from './DonationBits';
 import { DonorGate } from './DonorGate';
 import { ALL_STATUSES, qtyText } from './labels';
@@ -87,6 +88,7 @@ function Dashboard({ orgId, orgName }: { orgId: string; orgName: string }) {
           </Banner>
         )}
         {summary.data && <SummaryBlock s={summary.data} />}
+        <ConnectionsCard orgId={orgId} />
         <section>
           <div className="mb-3 flex items-center justify-between">
             <h2 className="font-display text-xl font-semibold">Recent donations</h2>

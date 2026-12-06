@@ -2,6 +2,13 @@
 
 from app.db.base import Base
 from app.db.idempotency import IdempotencyRecord
+from app.modules.allocations.models import (
+    Allocation,
+    AllocationEvent,
+    DonorNgoConnection,
+    NgoFoodRequest,
+    ReceivingCapacityWindow,
+)
 from app.modules.audit.models import AuditLog
 from app.modules.donations.models import (
     Donation,
@@ -21,6 +28,11 @@ from app.modules.users.models import PlatformAdmin, User
 from app.modules.volunteers.models import VolunteerProfile
 
 __all__ = [
+    "Allocation",
+    "AllocationEvent",
+    "DonorNgoConnection",
+    "NgoFoodRequest",
+    "ReceivingCapacityWindow",
     "Donation",
     "DonationEvent",
     "DonationItem",

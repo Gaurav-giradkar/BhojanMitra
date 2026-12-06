@@ -321,6 +321,8 @@ def cancel(db: Session, p: Principal, org_id: uuid.UUID | None, donation_id: uui
 
 def review(db: Session, admin: Principal, donation_id: uuid.UUID, payload: ReviewIn) -> dict:
     d = _get(db, donation_id, None, lock=True)
+    if any(m.organization_id == d.donor_organization_id for m in admin.memberships if m.status == "ACTIVE"):
+        raise AppError("CONFLICT_OF_INTEREST", "Admins cannot review donations of their own organization.", 403)
     check = _latest_check(db, d.id, lock=True)
     if d.status != "UNDER_REVIEW" or check is None or check.overall_result != "REVIEW_REQUIRED":
         raise AppError("INVALID_STATE_TRANSITION", "This donation has no open eligibility review.", 409)

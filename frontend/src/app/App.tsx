@@ -1,6 +1,11 @@
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AdminOrgDetailPage } from '../features/admin/AdminOrgDetailPage';
 import { AdminQueuePage } from '../features/admin/AdminQueuePage';
+import { AdminEligibilityPage } from '../features/allocations/AdminEligibilityPage';
+import { AdminMatchingPage } from '../features/allocations/AdminMatchingPage';
+import { AdminOperationsPage } from '../features/allocations/AdminOperationsPage';
+import { ConnectionPage } from '../features/allocations/ConnectionPage';
+import { NgoWorkspacePage } from '../features/allocations/NgoWorkspacePage';
 import { AccountPage } from '../features/auth/AccountPage';
 import { DonationDetailPage } from '../features/donations/DonationDetailPage';
 import { DonationFormPage } from '../features/donations/DonationFormPage';
@@ -57,14 +62,18 @@ export function App() {
                 path="/donor/donations/:id/edit"
                 element={guard(<DonationFormPage />, 'donor')}
               />
-              {WORKSPACES.filter((w) => w.id !== 'admin' && w.id !== 'donor').map((w) => (
+              {WORKSPACES.filter((w) => !['admin', 'donor', 'ngo'].includes(w.id)).map((w) => (
                 <Route
                   key={w.id}
                   path={w.path}
                   element={guard(<WorkspacePendingPage workspace={w} />, w.id)}
                 />
               ))}
-              <Route path="/admin" element={<Navigate to="/admin/organizations" replace />} />
+              <Route path="/admin" element={guard(<AdminOperationsPage />, 'admin')} />
+              <Route path="/admin/eligibility" element={guard(<AdminEligibilityPage />, 'admin')} />
+              <Route path="/admin/matching/:id" element={guard(<AdminMatchingPage />, 'admin')} />
+              <Route path="/ngo" element={guard(<NgoWorkspacePage />, 'ngo')} />
+              <Route path="/connections/:id" element={guard(<ConnectionPage />)} />
               <Route path="*" element={<Landing />} />
             </Route>
           </Routes>

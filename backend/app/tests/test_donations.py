@@ -64,6 +64,7 @@ def w(db):
                    json={"decision": "APPROVE"}, headers={"Authorization": "Bearer admin"})  # fmt: skip
             orgs[t] = org["id"]
         c.orgs = orgs  # type: ignore[attr-defined]
+        c.tokens_uid = {k: v["uid"] for k, v in tokens.items()}  # type: ignore[attr-defined]
         yield c
 
 

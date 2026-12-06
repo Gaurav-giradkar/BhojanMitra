@@ -70,6 +70,13 @@ function navFor(
     sections.push({
       title: 'Admin',
       items: [
+        { to: '/admin', label: 'Operations', icon: Activity, testId: 'nav-admin-operations' },
+        {
+          to: '/admin/eligibility',
+          label: 'Eligibility reviews',
+          icon: ClipboardCheck,
+          testId: 'nav-admin-eligibility',
+        },
         {
           to: '/admin/organizations',
           label: 'Verification queue',
@@ -116,6 +123,7 @@ function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
               <NavLink
                 key={to}
                 to={to}
+                end={to === '/admin'}
                 className={linkClass}
                 onClick={onNavigate}
                 data-testid={testId}
