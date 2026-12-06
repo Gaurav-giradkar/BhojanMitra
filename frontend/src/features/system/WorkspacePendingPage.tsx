@@ -2,7 +2,7 @@ import type { Workspace } from '../../app/navigation';
 import { Button } from '../../components/ui/Button';
 import { isOperational, useActiveOrg } from '../organizations/ActiveOrgContext';
 
-function SwitchContext({ workspace }: { workspace: Workspace }) {
+export function SwitchContext({ workspace }: { workspace: Workspace }) {
   const { memberships, setActiveId } = useActiveOrg();
   const eligible = memberships.filter(
     (m) => m.organization_type === workspace.orgType && isOperational(m),

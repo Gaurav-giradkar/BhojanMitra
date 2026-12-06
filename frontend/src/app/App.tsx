@@ -2,6 +2,10 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AdminOrgDetailPage } from '../features/admin/AdminOrgDetailPage';
 import { AdminQueuePage } from '../features/admin/AdminQueuePage';
 import { AccountPage } from '../features/auth/AccountPage';
+import { DonationDetailPage } from '../features/donations/DonationDetailPage';
+import { DonationFormPage } from '../features/donations/DonationFormPage';
+import { DonationListPage } from '../features/donations/DonationListPage';
+import { DonorDashboardPage } from '../features/donations/DonorDashboardPage';
 import { AuthProvider } from '../features/auth/AuthProvider';
 import { useAuth } from '../features/auth/authContext';
 import { RequireAuth } from '../features/auth/RequireAuth';
@@ -45,7 +49,15 @@ export function App() {
                 path="/admin/organizations/:id"
                 element={guard(<AdminOrgDetailPage />, 'admin')}
               />
-              {WORKSPACES.filter((w) => w.id !== 'admin').map((w) => (
+              <Route path="/donor" element={guard(<DonorDashboardPage />, 'donor')} />
+              <Route path="/donor/donations" element={guard(<DonationListPage />, 'donor')} />
+              <Route path="/donor/donations/new" element={guard(<DonationFormPage />, 'donor')} />
+              <Route path="/donor/donations/:id" element={guard(<DonationDetailPage />, 'donor')} />
+              <Route
+                path="/donor/donations/:id/edit"
+                element={guard(<DonationFormPage />, 'donor')}
+              />
+              {WORKSPACES.filter((w) => w.id !== 'admin' && w.id !== 'donor').map((w) => (
                 <Route
                   key={w.id}
                   path={w.path}

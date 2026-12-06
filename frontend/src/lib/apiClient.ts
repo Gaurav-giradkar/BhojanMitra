@@ -36,24 +36,48 @@ export interface ApiResult<T> extends ApiEnvelope<T> {
   status: number;
 }
 
+async function baseHeaders(activeOrganizationId?: string): Promise<Record<string, string>> {
+  const headers: Record<string, string> = {};
+  if (activeOrganizationId) headers['X-Active-Organization-Id'] = activeOrganizationId;
+  const token = tokenProvider ? await tokenProvider() : null;
+  if (token) headers.Authorization = `Bearer ${token}`;
+  return headers;
+}
+
+/** Authenticated binary GET (e.g. private donation photos). */
+export async function apiBlob(path: string, activeOrganizationId?: string): Promise<Blob> {
+  const response = await fetch(`${env.apiBaseUrl}${path}`, {
+    headers: await baseHeaders(activeOrganizationId),
+  }).catch(() => {
+    throw new ApiError(0, 'NETWORK_ERROR', 'Could not reach the BhojanMitra API.');
+  });
+  if (!response.ok) throw new ApiError(response.status, 'FILE_UNAVAILABLE', 'File unavailable.');
+  return response.blob();
+}
+
 export async function apiRequest<T>(
   path: string,
   options: RequestOptions = {},
 ): Promise<ApiResult<T>> {
-  const headers: Record<string, string> = { Accept: 'application/json' };
-  if (options.body !== undefined) headers['Content-Type'] = 'application/json';
+  const isForm = typeof FormData !== 'undefined' && options.body instanceof FormData;
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    ...(await baseHeaders(options.activeOrganizationId)),
+  };
+  if (options.body !== undefined && !isForm) headers['Content-Type'] = 'application/json';
   if (options.idempotencyKey) headers['Idempotency-Key'] = options.idempotencyKey;
-  if (options.activeOrganizationId)
-    headers['X-Active-Organization-Id'] = options.activeOrganizationId;
-  const token = tokenProvider ? await tokenProvider() : null;
-  if (token) headers.Authorization = `Bearer ${token}`;
 
   let response: Response;
   try {
     response = await fetch(`${env.apiBaseUrl}${path}`, {
       method: options.method ?? 'GET',
       headers,
-      body: options.body === undefined ? undefined : JSON.stringify(options.body),
+      body:
+        options.body === undefined
+          ? undefined
+          : isForm
+            ? (options.body as FormData)
+            : JSON.stringify(options.body),
       signal: options.signal,
     });
   } catch (cause) {

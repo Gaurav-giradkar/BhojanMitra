@@ -162,7 +162,7 @@ function OrgSelector() {
   const onChange = (id: string) => {
     setActiveId(id);
     const next = memberships.find((m) => m.organization_id === id);
-    if (next && (pathname === '/donor' || pathname === '/ngo'))
+    if (next && (pathname.startsWith('/donor') || pathname.startsWith('/ngo')))
       navigate(next.organization_type === 'DONOR' ? '/donor' : '/ngo');
   };
   return (

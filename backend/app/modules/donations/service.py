@@ -483,6 +483,8 @@ def summary(db: Session, org_id: uuid.UUID) -> dict[str, Any]:
         return [{"unit_code": u, "quantity": str(q)} for u, q in rows]
 
     return {
+        "total_donations": sum(counts.values()),
+        "status_counts": counts,
         "active_donations": sum(counts.get(s, 0) for s in ACTIVE),
         "under_eligibility_review": counts.get("PENDING_ELIGIBILITY", 0) + counts.get("UNDER_REVIEW", 0),
         # No allocation records exist until the allocation module ships, so available = registered on AVAILABLE.
