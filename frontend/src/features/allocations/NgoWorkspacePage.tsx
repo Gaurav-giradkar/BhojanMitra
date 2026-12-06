@@ -212,6 +212,64 @@ function WindowForm({ orgId, onDone }: { orgId: string; onDone: () => void }) {
   );
 }
 
+function IncreaseButton({
+  r,
+  orgId,
+  onDone,
+}: {
+  r: NgoRequest;
+  orgId: string;
+  onDone: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [qty, setQty] = useState('');
+  const act = useAction();
+  return (
+    <>
+      <Button
+        size="sm"
+        variant="secondary"
+        onClick={() => setOpen(true)}
+        data-testid={`ngo-request-increase-${r.id}`}
+      >
+        Increase requirement
+      </Button>
+      <ReasonDialog
+        open={open}
+        title={`Increase ${r.food_category_code} · ${n(r.quantity_value)} ${r.unit_code}`}
+        confirmLabel="Increase"
+        onClose={() => setOpen(false)}
+        busy={act.busy}
+        err={act.err}
+        testId="ngo-increase-dialog"
+        onConfirm={(reason) =>
+          void act.run(
+            `/ngo/requests/${r.id}/increase`,
+            { body: { additional_quantity: qty.trim(), reason }, activeOrganizationId: orgId },
+            () => {
+              setOpen(false);
+              setQty('');
+              onDone();
+            },
+          )
+        }
+      >
+        <TextField
+          label={`Additional quantity (${r.unit_code})`}
+          required
+          inputMode="decimal"
+          value={qty}
+          onChange={(e) => setQty(e.target.value)}
+          data-testid="ngo-increase-qty-input"
+        />
+        <p className="text-xs text-ink-soft">
+          Existing offers and accepted allocations stay unchanged. Requirements cannot be reduced.
+        </p>
+      </ReasonDialog>
+    </>
+  );
+}
+
 function OfferRow({ a, orgId, reload }: { a: Allocation; orgId: string; reload: () => void }) {
   const act = useAction();
   const [mode, setMode] = useState<'accept' | 'reject' | null>(null);
@@ -235,8 +293,9 @@ function OfferRow({ a, orgId, reload }: { a: Allocation; orgId: string; reload: 
           {a.unit_code}
         </p>
         <p className="text-ink-soft">
-          From {a.donor_organization_name} ({a.donation.pickup_city}) · pickup{' '}
-          {fmtDate(a.donation.available_from)} – {fmtDate(a.donation.available_until)}
+          From {a.donor_organization_name} ({a.donation.pickup_city}) · {a.food_category_code} ·
+          pickup {fmtDate(a.donation.available_from)} – {fmtDate(a.donation.available_until)}
+          {a.status === 'OFFERED' && a.expires_at && ` · respond by ${fmtDate(a.expires_at)}`}
         </p>
         {a.decision_reason && <p>Reason: {a.decision_reason}</p>}
       </div>
@@ -375,6 +434,7 @@ function Workspace({ orgId, name }: { orgId: string; name: string }) {
                 Accepted {n(r.accepted_quantity)} · still open {n(r.remaining_quantity)}
               </p>
             </div>
+            {r.status === 'OPEN' && <IncreaseButton r={r} orgId={orgId} onDone={reqs.reload} />}
             <Badge
               tone={
                 r.status === 'OPEN' ? 'pending' : r.status === 'FULFILLED' ? 'success' : 'neutral'

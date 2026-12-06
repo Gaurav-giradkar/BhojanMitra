@@ -1,15 +1,18 @@
-"""Marks donations whose availability window has ended as EXPIRED. Run: python -m app.jobs.process_expiries"""
+"""Expires due offers, then donations whose window ended. Run: python -m app.jobs.process_expiries"""
 
 from app.db.session import get_sessionmaker
+from app.modules.allocations.service import expire_offers
 from app.modules.donations.service import expire_due
 
 
-def main() -> int:
+def main() -> dict[str, int]:
     with get_sessionmaker()() as db:
-        n = expire_due(db)
+        offers = expire_offers(db)
+        donations = expire_due(db)
         db.commit()
-    print(f"expired_donations={n}")
-    return n
+    result = {"expired_offers": offers, "expired_donations": donations}
+    print(" ".join(f"{k}={v}" for k, v in result.items()))
+    return result
 
 
 if __name__ == "__main__":

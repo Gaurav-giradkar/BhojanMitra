@@ -6,6 +6,7 @@ from app.modules.allocations.models import (
     Allocation,
     AllocationEvent,
     DonorNgoConnection,
+    FoodCategoryCompatibility,
     NgoFoodRequest,
     ReceivingCapacityWindow,
 )
@@ -31,6 +32,7 @@ __all__ = [
     "Allocation",
     "AllocationEvent",
     "DonorNgoConnection",
+    "FoodCategoryCompatibility",
     "NgoFoodRequest",
     "ReceivingCapacityWindow",
     "Donation",

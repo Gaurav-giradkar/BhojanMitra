@@ -12,6 +12,7 @@ from app.modules.allocations import service as svc
 from app.modules.allocations.schemas import (
     AllocationIn,
     CoordinationIn,
+    IncreaseIn,
     OptionalReasonIn,
     ReasonIn,
     RequestIn,
@@ -62,6 +63,19 @@ def cancel_request(
     db: Session = Depends(get_db),
 ) -> dict:
     data = svc.cancel_request(db, principal, m.organization_id, request_id, payload.reason)
+    db.commit()
+    return envelope(data)
+
+
+@router.post("/ngo/requests/{request_id}/increase")
+def increase_request(
+    request_id: uuid.UUID,
+    payload: IncreaseIn,
+    principal: Principal = Depends(get_current_principal),
+    m: OrganizationMembership = Depends(ngo),
+    db: Session = Depends(get_db),
+) -> dict:
+    data = svc.increase_request(db, principal, m.organization_id, request_id, payload.additional_quantity, payload.reason)
     db.commit()
     return envelope(data)
 
@@ -188,7 +202,7 @@ def admin_requests(
 def admin_allocations(
     _: Principal = Depends(require_admin),
     db: Session = Depends(get_db),
-    status: Literal["OFFERED", "ACCEPTED", "REJECTED"] | None = None,
+    status: Literal["OFFERED", "ACCEPTED", "REJECTED", "WITHDRAWN", "EXPIRED"] | None = None,
 ) -> dict:
     return envelope(svc.list_allocations(db, status=status))
 
@@ -203,3 +217,12 @@ def admin_authorize(
     body = payload.model_dump(mode="json")
     return run_idempotent(db, admin, "allocations.authorize", idempotency_key, body, 201,
                           lambda: envelope(svc.authorize(db, admin, payload)))  # fmt: skip
+
+
+@router.post("/admin/allocations/{allocation_id}/withdraw")
+def admin_withdraw(
+    allocation_id: uuid.UUID, payload: ReasonIn, admin: Principal = Depends(require_admin), db: Session = Depends(get_db)
+) -> dict:
+    data = svc.withdraw(db, admin, allocation_id, payload.reason)
+    db.commit()
+    return envelope(data)

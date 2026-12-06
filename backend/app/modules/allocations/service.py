@@ -1,13 +1,15 @@
 import uuid
 from collections import defaultdict
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
 from geoalchemy2.functions import ST_Distance
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.core.errors import AppError
 from app.modules.allocations.models import (
     COORDINATION_STATUSES,
@@ -15,6 +17,7 @@ from app.modules.allocations.models import (
     Allocation,
     AllocationEvent,
     DonorNgoConnection,
+    FoodCategoryCompatibility,
     NgoFoodRequest,
     ReceivingCapacityWindow,
 )
@@ -93,11 +96,53 @@ def create_request(db: Session, p: Principal, org_id: uuid.UUID, body: RequestIn
     _check_unit(db, body.unit_code, body.quantity_value, "quantity_value")
     if body.required_by <= _now():
         raise _invalid("required_by", "The required date must be in the future.")
+    _advisory_lock(db, "ngo-demand", org_id, body.food_category_code, body.unit_code)
+    existing = db.scalar(select(NgoFoodRequest).where(
+        NgoFoodRequest.recipient_organization_id == org_id, NgoFoodRequest.status == "OPEN",
+        NgoFoodRequest.food_category_code == body.food_category_code, NgoFoodRequest.unit_code == body.unit_code))  # fmt: skip
+    if existing is not None:
+        raise _duplicate_request(existing.id)
     r = NgoFoodRequest(recipient_organization_id=org_id, created_by=p.user.id, **body.model_dump())
-    db.add(r)
-    db.flush()
+    try:
+        with db.begin_nested():
+            db.add(r)
+            db.flush()
+    except IntegrityError as exc:  # defence in depth: partial unique index on the active bucket
+        raise _duplicate_request(None) from exc
     record_audit(db, action="NGO_REQUEST_CREATED", entity_type="ngo_food_request", entity_id=r.id,
                  actor_user_id=p.user.id, actor_type="USER", after=body.model_dump(mode="json"))  # fmt: skip
+    return request_dict(db, r)
+
+
+def _advisory_lock(db: Session, *key: object) -> None:
+    """Transaction-scoped lock serializing checks for one logical bucket (released at commit/rollback)."""
+    db.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(":".join(map(str, key)), 0))))
+
+
+def _duplicate_request(existing_id: uuid.UUID | None) -> AppError:
+    details = [{"field": "food_category_code",
+                "reason": "An open request already exists for this category and unit. Use Increase requirement on it."}]  # fmt: skip
+    if existing_id is not None:
+        details.append({"field": "existing_request_id", "reason": str(existing_id)})
+    return AppError("DUPLICATE_ACTIVE_REQUIREMENT", "You already have an open request for this food category and unit.",
+                    409, details)  # fmt: skip
+
+
+def increase_request(db: Session, p: Principal, org_id: uuid.UUID, rid: uuid.UUID, added: Decimal,
+                     reason: str) -> dict[str, Any]:  # fmt: skip
+    r = db.scalars(select(NgoFoodRequest).where(NgoFoodRequest.id == rid,
+                   NgoFoodRequest.recipient_organization_id == org_id).with_for_update()).first()  # fmt: skip
+    if r is None:
+        raise AppError("RESOURCE_NOT_FOUND", "Request not found.", 404)
+    if r.status != "OPEN":
+        raise _conflict("INVALID_STATE_TRANSITION", "Only open requests can be increased; create a new request instead.")
+    _check_unit(db, r.unit_code, added, "additional_quantity")
+    before = r.quantity_value
+    r.quantity_value = before + added
+    record_audit(db, action="NGO_REQUEST_INCREASED", entity_type="ngo_food_request", entity_id=r.id,
+                 actor_user_id=p.user.id, actor_type="USER", before={"quantity_value": _q(before)},
+                 after={"quantity_value": _q(r.quantity_value), "added_quantity": _q(added)}, reason=reason)  # fmt: skip
+    db.flush()
     return request_dict(db, r)
 
 
@@ -154,6 +199,13 @@ def create_window(db: Session, p: Principal, org_id: uuid.UUID, body: WindowIn) 
     _check_unit(db, body.unit_code, body.max_quantity, "max_quantity")
     if body.ends_at <= _now():
         raise _invalid("ends_at", "The window must end in the future.")
+    # Windows are organization-wide (no category scope); one active window per org/unit at any instant.
+    _advisory_lock(db, "capacity-window", org_id, "ALL", body.unit_code)
+    clash = _overlapping_windows(db, org_id, body.unit_code, body.starts_at, body.ends_at)
+    if clash:
+        raise AppError("CAPACITY_WINDOW_OVERLAP", "This window overlaps an active capacity window for the same unit.", 409,
+                       [{"field": "starts_at", "reason": f"Overlaps window {fmt.id} ({_iso(fmt.starts_at)} – {_iso(fmt.ends_at)})."}
+                        for fmt in clash])  # fmt: skip
     w = ReceivingCapacityWindow(organization_id=org_id, created_by=p.user.id, **body.model_dump())
     db.add(w)
     db.flush()
@@ -192,16 +244,35 @@ def _eligible(db: Session, d: Donation) -> bool:
     return c is not None and (c.overall_result == "PASS" or c.review_status == "APPROVED")
 
 
-def donation_remaining(db: Session, d: Donation) -> dict[str, Decimal]:
-    totals: dict[str, Decimal] = defaultdict(Decimal)
+def compatible_pairs(db: Session) -> set[tuple[str, str]]:
+    """Explicitly configured (donation_category, request_category) pairs; same-category is implicit."""
+    rows = db.execute(select(FoodCategoryCompatibility.donation_category_code, FoodCategoryCompatibility.request_category_code)
+                      .where(FoodCategoryCompatibility.is_active.is_(True))).all()  # fmt: skip
+    return {(x, y) for x, y in rows}
+
+
+def is_compatible(pairs: set[tuple[str, str]], donation_cat: str, request_cat: str) -> bool:
+    return donation_cat == request_cat or (donation_cat, request_cat) in pairs
+
+
+def bucket_remaining(db: Session, d: Donation) -> dict[tuple[str, str], Decimal]:
+    """Unreserved supply per (food category, unit) of a donation."""
+    out: dict[tuple[str, str], Decimal] = defaultdict(Decimal)
     for it in d.items:
-        totals[it.unit_code] += it.quantity_value
-    rows = db.execute(select(Allocation.unit_code, func.sum(Allocation.quantity_value))
+        out[(it.food_category_code, it.unit_code)] += it.quantity_value
+    rows = db.execute(select(Allocation.food_category_code, Allocation.unit_code, func.sum(Allocation.quantity_value))
                       .where(Allocation.donation_id == d.id, Allocation.status.in_(RESERVING))
-                      .group_by(Allocation.unit_code)).all()  # fmt: skip
-    for unit, qty in rows:
-        totals[unit] -= qty
-    return dict(totals)
+                      .group_by(Allocation.food_category_code, Allocation.unit_code)).all()  # fmt: skip
+    for cat, unit, qty in rows:
+        out[(cat, unit)] -= qty
+    return dict(out)
+
+
+def donation_remaining(db: Session, d: Donation) -> dict[str, Decimal]:
+    per_unit: dict[str, Decimal] = defaultdict(Decimal)
+    for (_, unit), q in bucket_remaining(db, d).items():
+        per_unit[unit] += q
+    return dict(per_unit)
 
 
 def _sync_donation(db: Session, d: Donation, p: Principal, kind: str, admin: bool, data: dict) -> None:
@@ -219,6 +290,8 @@ def _donation_brief(db: Session, d: Donation, org: Organization | None) -> dict[
         "donor_organization_name": org.display_name if org else None,
         "pickup_city": d.pickup_address_snapshot.get("city"), "pickup_location": loc,
         "remaining": [{"unit_code": u, "quantity": _q(q)} for u, q in sorted(donation_remaining(db, d).items()) if q > 0],
+        "remaining_by_category": [{"food_category_code": c, "unit_code": u, "quantity": _q(q)}
+                                  for (c, u), q in sorted(bucket_remaining(db, d).items()) if q > 0],
     }  # fmt: skip
 
 
@@ -234,21 +307,32 @@ def _org_ok(o: Organization | None) -> bool:
     return o is not None and o.verification_status == "VERIFIED" and o.operational_status == "ACTIVE"
 
 
+def _overlapping_windows(db: Session, org_id: uuid.UUID, unit: str, starts: datetime, ends: datetime,
+                         exclude: uuid.UUID | None = None) -> list[ReceivingCapacityWindow]:  # fmt: skip
+    q = select(ReceivingCapacityWindow).where(
+        ReceivingCapacityWindow.organization_id == org_id, ReceivingCapacityWindow.unit_code == unit,
+        ReceivingCapacityWindow.status == "ACTIVE", ReceivingCapacityWindow.starts_at < ends,
+        ReceivingCapacityWindow.ends_at > starts,
+    )  # fmt: skip
+    if exclude is not None:
+        q = q.where(ReceivingCapacityWindow.id != exclude)
+    return list(db.scalars(q))
+
+
 def _windows_for(db: Session, org_id: uuid.UUID, unit: str, d: Donation) -> list[ReceivingCapacityWindow]:
-    return list(db.scalars(select(ReceivingCapacityWindow).where(
-        ReceivingCapacityWindow.organization_id == org_id, ReceivingCapacityWindow.status == "ACTIVE",
-        ReceivingCapacityWindow.unit_code == unit, ReceivingCapacityWindow.ends_at > _now(),
-        ReceivingCapacityWindow.starts_at < d.available_until, ReceivingCapacityWindow.ends_at > d.available_from,
-    ).order_by(ReceivingCapacityWindow.starts_at)))  # fmt: skip
+    wins = [w for w in _overlapping_windows(db, org_id, unit, d.available_from, d.available_until) if w.ends_at > _now()]
+    # Legacy overlapping windows make effective capacity ambiguous: never offer against them.
+    return [w for w in wins if not _overlapping_windows(db, org_id, unit, w.starts_at, w.ends_at, exclude=w.id)]
 
 
 def candidates(db: Session, donation_id: uuid.UUID) -> dict[str, Any]:
     d = donations._get(db, donation_id, None)
     if d.status not in ALLOCATABLE or not _eligible(db, d):
         raise _conflict("DONATION_NOT_ALLOCATABLE", "Only available donations with a passed eligibility check can be matched.")
-    rem = {u: q for u, q in donation_remaining(db, d).items() if q > 0}
+    buckets = {k: q for k, q in bucket_remaining(db, d).items() if q > 0}
+    pairs = compatible_pairs(db)
     rows = db.execute(select(NgoFoodRequest, Organization).join(Organization, Organization.id == NgoFoodRequest.recipient_organization_id)
-                      .where(NgoFoodRequest.status == "OPEN", NgoFoodRequest.unit_code.in_(list(rem)),
+                      .where(NgoFoodRequest.status == "OPEN", NgoFoodRequest.unit_code.in_({u for _, u in buckets}),
                              NgoFoodRequest.required_by >= d.available_from)
                       .order_by(NgoFoodRequest.required_by)).all()  # fmt: skip
     out = []
@@ -262,11 +346,32 @@ def candidates(db: Session, donation_id: uuid.UUID) -> dict[str, Any]:
         wins = [w for w in (window_dict(db, w) for w in _windows_for(db, o.id, r.unit_code, d))
                 if Decimal(w["remaining_quantity"]) > 0]  # fmt: skip
         cap = max((Decimal(w["remaining_quantity"]) for w in wins), default=ZERO)
-        out.append({**req, "recipient_city": o.city, "distance_km": dist, "capacity_windows": wins,
-                    "max_offer_quantity": _q(min(rem[r.unit_code], Decimal(req["remaining_quantity"]), cap)),
-                    "same_category": r.food_category_code in {it.food_category_code for it in d.items}})  # fmt: skip
+        for (cat, unit), supply in sorted(buckets.items()):
+            if unit != r.unit_code or not is_compatible(pairs, cat, r.food_category_code):
+                continue
+            out.append({**req, "recipient_city": o.city, "distance_km": dist, "capacity_windows": wins,
+                        "donation_category_code": cat, "same_category": cat == r.food_category_code,
+                        "max_offer_quantity": _q(min(supply, Decimal(req["remaining_quantity"]), cap))})  # fmt: skip
     org = db.get(Organization, d.donor_organization_id)
     return {"donation": _donation_brief(db, d, org), "candidates": out}
+
+
+def _pick_bucket(db: Session, d: Donation, r: NgoFoodRequest, chosen: str | None) -> str:
+    pairs = compatible_pairs(db)
+    if chosen is not None:
+        if (chosen, r.unit_code) not in {(it.food_category_code, it.unit_code) for it in d.items}:
+            raise _invalid("donation_category_code", "The donation has no food of that category in this unit.")
+        if not is_compatible(pairs, chosen, r.food_category_code):
+            raise _conflict("CATEGORY_INCOMPATIBLE",
+                            f"{chosen} food is not configured as compatible with {r.food_category_code} requests.")  # fmt: skip
+        return chosen
+    options = {it.food_category_code for it in d.items if it.unit_code == r.unit_code
+               and is_compatible(pairs, it.food_category_code, r.food_category_code)}  # fmt: skip
+    if not options:
+        raise _conflict("CATEGORY_INCOMPATIBLE", "No food in this donation is compatible with the request's category.")
+    if len(options) > 1:
+        raise _invalid("donation_category_code", "Choose which donated food category to allocate.")
+    return options.pop()
 
 
 def authorize(db: Session, admin: Principal, body: AllocationIn) -> dict[str, Any]:
@@ -288,26 +393,34 @@ def authorize(db: Session, admin: Principal, body: AllocationIn) -> dict[str, An
         raise _conflict("REQUEST_NOT_OPEN", "The NGO request is not open or the NGO is not verified and active.")
     if r.required_by < d.available_from:
         raise _conflict("REQUEST_DATE_MISMATCH", "The NGO needs the food before the donation becomes available.")
+    cat = _pick_bucket(db, d, r, body.donation_category_code)
     _check_unit(db, r.unit_code, qty, "quantity_value")
-    if qty > donation_remaining(db, d).get(r.unit_code, ZERO):
-        raise _conflict("SUPPLY_EXCEEDED", "The quantity exceeds what is left of this donation in that unit.")
+    if qty > bucket_remaining(db, d).get((cat, r.unit_code), ZERO):
+        raise _conflict("SUPPLY_EXCEEDED", "The quantity exceeds what is left of this donation in that category and unit.")
     if qty > r.quantity_value - _reserved(db, Allocation.request_id, r.id):
         raise _conflict("DEMAND_EXCEEDED", "The quantity exceeds the NGO's remaining requirement.")
     if (w.organization_id != r.recipient_organization_id or w.status != "ACTIVE" or w.unit_code != r.unit_code
             or w.ends_at <= now or w.starts_at >= d.available_until or w.ends_at <= d.available_from):  # fmt: skip
         raise _conflict("CAPACITY_WINDOW_INVALID", "The capacity window does not fit this NGO, unit or pickup time.")
+    if _overlapping_windows(db, w.organization_id, w.unit_code, w.starts_at, w.ends_at, exclude=w.id):
+        raise _conflict("CAPACITY_CONFIGURATION_CONFLICT",
+                        "This NGO has overlapping active capacity windows for this unit; resolve them before allocating.")  # fmt: skip
     if qty > w.max_quantity - _reserved(db, Allocation.capacity_window_id, w.id):
         raise _conflict("CAPACITY_EXCEEDED", "The quantity exceeds the NGO's remaining receiving capacity.")
     dup = db.scalar(select(func.count()).select_from(Allocation).where(Allocation.donation_id == d.id,
                     Allocation.request_id == r.id, Allocation.status.in_(RESERVING)))  # fmt: skip
     if dup:
         raise _conflict("DUPLICATE_ALLOCATION", "This donation already has a live offer for this request.")
+    minutes = body.expires_in_minutes or get_settings().offer_expiry_minutes
+    expires = min(now + timedelta(minutes=minutes), d.available_until)
     a = Allocation(donation_id=d.id, request_id=r.id, capacity_window_id=w.id, donor_organization_id=d.donor_organization_id,
-                   recipient_organization_id=r.recipient_organization_id, unit_code=r.unit_code, quantity_value=qty,
-                   authorized_by=admin.user.id, authorization_reason=body.reason)  # fmt: skip
+                   recipient_organization_id=r.recipient_organization_id, food_category_code=cat, unit_code=r.unit_code,
+                   quantity_value=qty, authorized_by=admin.user.id, authorization_reason=body.reason,
+                   expires_at=expires)  # fmt: skip
     db.add(a)
     db.flush()
-    _log(db, a, "OFFERED", admin, body.reason, {"quantity": _q(qty), "unit_code": a.unit_code}, admin=True)
+    _log(db, a, "OFFERED", admin, body.reason,
+         {"quantity": _q(qty), "unit_code": a.unit_code, "food_category_code": cat}, admin=True)  # fmt: skip
     _sync_donation(db, d, admin, "ALLOCATION_OFFERED", True, {"allocation_id": str(a.id), "quantity": _q(qty)})
     _notify(db, org_managers(db, a.recipient_organization_id), "ALLOCATION_OFFERED", "allocation", a.id,
             f"New food offer: {d.reference}", f"{_q(qty)} {a.unit_code} offered for your request.")  # fmt: skip
@@ -330,6 +443,8 @@ def _own_offer(db: Session, org_id: uuid.UUID, aid: uuid.UUID) -> Allocation:
 
 def accept(db: Session, p: Principal, org_id: uuid.UUID, aid: uuid.UUID, reason: str | None) -> dict[str, Any]:
     a = _own_offer(db, org_id, aid)
+    if a.expires_at is not None and a.expires_at <= _now():
+        raise _conflict("OFFER_EXPIRED", "This offer has expired and can no longer be accepted.")
     d = donations._get(db, a.donation_id, None, lock=True)
     if d.status not in ("PARTIALLY_ALLOCATED", "ALLOCATED") or d.available_until <= _now():
         raise _conflict("OFFER_STALE", "The donation is no longer available; this offer cannot be accepted.")
@@ -363,6 +478,49 @@ def reject(db: Session, p: Principal, org_id: uuid.UUID, aid: uuid.UUID, reason:
     return allocation_dict(db, a)
 
 
+def _release(db: Session, a: Allocation, status: str, p: Principal | None, reason: str, admin: bool) -> Donation:
+    """Closes an OFFERED allocation; its supply, demand and capacity reservations are released exactly once."""
+    d = donations._get(db, a.donation_id, None, lock=True)
+    a.status, a.decided_at, a.decision_reason = status, _now(), reason
+    a.decided_by = p.user.id if p else None
+    db.flush()
+    _log(db, a, status, p, reason, admin=admin)
+    if d.status in ALLOCATABLE + ("ALLOCATED",):
+        _sync_donation(db, d, p, f"ALLOCATION_{status}", admin, {"allocation_id": str(a.id)})  # type: ignore[arg-type]
+    return d
+
+
+def withdraw(db: Session, admin: Principal, aid: uuid.UUID, reason: str) -> dict[str, Any]:
+    a = db.scalars(select(Allocation).where(Allocation.id == aid).with_for_update()).first()
+    if a is None:
+        raise AppError("RESOURCE_NOT_FOUND", "Allocation not found.", 404)
+    mine = {m.organization_id for m in admin.memberships if m.status == "ACTIVE"}
+    if mine & {a.donor_organization_id, a.recipient_organization_id}:
+        raise AppError("CONFLICT_OF_INTEREST", "Admins cannot act on allocations involving their own organization.", 403)
+    if a.status != "OFFERED":
+        raise _conflict("INVALID_STATE_TRANSITION", f"Only offered allocations can be withdrawn (this one is {a.status.lower()}).")
+    d = _release(db, a, "WITHDRAWN", admin, reason, admin=True)
+    _notify(db, org_managers(db, a.recipient_organization_id), "ALLOCATION_WITHDRAWN", "allocation", a.id,
+            f"Offer withdrawn: {d.reference}", reason)  # fmt: skip
+    db.flush()
+    return allocation_dict(db, a)
+
+
+def expire_offers(db: Session, now: datetime | None = None) -> int:
+    """Idempotent: only OFFERED rows are touched, under SKIP LOCKED, so concurrent runs never double-release."""
+    now = now or _now()
+    due = db.scalars(select(Allocation).join(Donation, Donation.id == Allocation.donation_id)
+                     .where(Allocation.status == "OFFERED",
+                            (Allocation.expires_at <= now) | (Donation.available_until <= now))
+                     .with_for_update(of=Allocation, skip_locked=True)).all()  # fmt: skip
+    for a in due:
+        d = _release(db, a, "EXPIRED", None, "Offer expired without an NGO decision.", admin=False)
+        _notify(db, org_managers(db, a.recipient_organization_id) | active_admins(db), "ALLOCATION_EXPIRED",
+                "allocation", a.id, f"Offer expired: {d.reference}", "The offer expired without a decision.")  # fmt: skip
+    db.flush()
+    return len(due)
+
+
 # ---------- read models ----------
 
 
@@ -389,6 +547,7 @@ def allocation_dict(db: Session, a: Allocation, *, recipient_view: bool = False)
         "recipient_organization_name": names.get(a.recipient_organization_id),
         "authorization_reason": None if recipient_view else a.authorization_reason,
         "decision_reason": a.decision_reason, "decided_at": _iso(a.decided_at), "created_at": _iso(a.created_at),
+        "expires_at": _iso(a.expires_at), "food_category_code": a.food_category_code,
         "connection_id": str(conn.id) if conn else None,
         "coordination_status": conn.coordination_status if conn else None,
         "events": [{"event_type": e.event_type, "actor_type": e.actor_type, "reason": e.reason,
@@ -490,6 +649,8 @@ def overview(db: Session) -> dict[str, Any]:
         "matchable_donations": len(matchable_donations(db)),
         "open_ngo_requests": count(NgoFoodRequest, NgoFoodRequest.status == "OPEN"),
         "offers_pending_ngo_decision": count(Allocation, Allocation.status == "OFFERED"),
+        "offers_expired": count(Allocation, Allocation.status == "EXPIRED"),
+        "offers_withdrawn": count(Allocation, Allocation.status == "WITHDRAWN"),
         "accepted_allocations": count(Allocation, Allocation.status == "ACCEPTED"),
         "connections_by_status": {s: coord.get(s, 0) for s in COORDINATION_STATUSES},
     }  # fmt: skip

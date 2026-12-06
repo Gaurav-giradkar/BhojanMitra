@@ -1,4 +1,8 @@
 import { ArrowRight } from 'lucide-react';
+import { useState } from 'react';
+import { Button } from '../../components/ui/Button';
+import { ReasonDialog } from './actions';
+import { useAction } from './useAction';
 import { Link, useLocation } from 'react-router-dom';
 import { Badge } from '../../components/ui/Badge';
 import { PageHeader } from '../../components/ui/PageHeader';
@@ -79,7 +83,39 @@ function Section<T>({
   );
 }
 
-const AllocRow = ({ a }: { a: Allocation }) => (
+function WithdrawButton({ a, onDone }: { a: Allocation; onDone: () => void }) {
+  const [open, setOpen] = useState(false);
+  const act = useAction();
+  return (
+    <>
+      <Button
+        size="sm"
+        variant="secondary"
+        onClick={() => setOpen(true)}
+        data-testid={`admin-withdraw-${a.id}`}
+      >
+        Withdraw
+      </Button>
+      <ReasonDialog
+        open={open}
+        title={`Withdraw offer for ${a.donation.reference}?`}
+        confirmLabel="Withdraw offer"
+        onClose={() => setOpen(false)}
+        busy={act.busy}
+        err={act.err}
+        testId="admin-withdraw-dialog"
+        onConfirm={(reason) =>
+          void act.run(`/admin/allocations/${a.id}/withdraw`, { body: { reason } }, () => {
+            setOpen(false);
+            onDone();
+          })
+        }
+      />
+    </>
+  );
+}
+
+const AllocRow = ({ a, onChange }: { a: Allocation; onChange?: () => void }) => (
   <li
     className="flex flex-wrap items-center gap-3 px-5 py-3 text-sm"
     data-testid={`admin-allocation-${a.id}`}
@@ -95,6 +131,7 @@ const AllocRow = ({ a }: { a: Allocation }) => (
       </p>
     </div>
     <Badge tone={ALLOC_TONE[a.status]} label={ALLOC_LABEL[a.status]} code={a.status} />
+    {a.status === 'OFFERED' && onChange && <WithdrawButton a={a} onDone={onChange} />}
     {a.connection_id && (
       <Link to={`/connections/${a.connection_id}`} className="font-semibold underline">
         {COORDINATION[a.coordination_status!]}
@@ -126,7 +163,7 @@ export function AdminOperationsPage() {
       )}
       {ov.error && <ErrorState error={ov.error} onRetry={ov.reload} />}
       {o && (
-        <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-6">
+        <div className="grid gap-3 sm:grid-cols-4 lg:grid-cols-8">
           <Metric
             label="Orgs to verify"
             value={o.organizations_pending_verification}
@@ -151,6 +188,8 @@ export function AdminOperationsPage() {
             testId="metric-offered"
           />
           <Metric label="Accepted" value={o.accepted_allocations} testId="metric-accepted" />
+          <Metric label="Expired offers" value={o.offers_expired} testId="metric-expired" />
+          <Metric label="Withdrawn offers" value={o.offers_withdrawn} testId="metric-withdrawn" />
         </div>
       )}
       <div className="grid gap-6 lg:grid-cols-2">
@@ -199,7 +238,13 @@ export function AdminOperationsPage() {
           q={offered}
           empty="No pending offers"
           testId="admin-offered"
-          render={(a) => <AllocRow key={a.id} a={a} />}
+          render={(a) => (
+            <AllocRow
+              key={a.id}
+              a={a}
+              onChange={() => (offered.reload(), ov.reload(), donations.reload())}
+            />
+          )}
         />
         <Section
           title="Accepted allocations"

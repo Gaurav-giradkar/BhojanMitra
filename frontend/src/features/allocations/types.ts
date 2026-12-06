@@ -43,12 +43,15 @@ export interface Candidate extends NgoRequest {
   capacity_windows: CapacityWindow[];
   max_offer_quantity: string;
   same_category: boolean;
+  donation_category_code: string;
 }
 
 export interface Allocation {
   id: string;
-  status: 'OFFERED' | 'ACCEPTED' | 'REJECTED';
+  status: 'OFFERED' | 'ACCEPTED' | 'REJECTED' | 'WITHDRAWN' | 'EXPIRED';
   quantity_value: string;
+  food_category_code: string;
+  expires_at: string | null;
   unit_code: string;
   donation: {
     id: string;
@@ -113,6 +116,8 @@ export interface Overview {
   matchable_donations: number;
   open_ngo_requests: number;
   offers_pending_ngo_decision: number;
+  offers_expired: number;
+  offers_withdrawn: number;
   accepted_allocations: number;
   connections_by_status: Record<CoordinationStatus, number>;
 }
@@ -123,9 +128,17 @@ export const COORDINATION: Record<CoordinationStatus, string> = {
   HANDED_OVER: 'Food handed over',
 };
 
-export const ALLOC_TONE = { OFFERED: 'pending', ACCEPTED: 'success', REJECTED: 'danger' } as const;
+export const ALLOC_TONE = {
+  OFFERED: 'pending',
+  ACCEPTED: 'success',
+  REJECTED: 'danger',
+  WITHDRAWN: 'neutral',
+  EXPIRED: 'neutral',
+} as const;
 export const ALLOC_LABEL = {
   OFFERED: 'Awaiting NGO decision',
   ACCEPTED: 'Accepted',
   REJECTED: 'Rejected',
+  WITHDRAWN: 'Withdrawn by admin',
+  EXPIRED: 'Expired',
 } as const;

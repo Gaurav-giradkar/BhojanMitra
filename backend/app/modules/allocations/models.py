@@ -3,7 +3,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, Numeric, String, Text, func, text
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, Numeric, String, Text, func, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.types import Uuid
@@ -14,7 +14,7 @@ from app.modules.users.models import _in
 
 REQUEST_STATUSES = ("OPEN", "FULFILLED", "CANCELLED")
 WINDOW_STATUSES = ("ACTIVE", "CANCELLED")
-ALLOCATION_STATUSES = ("OFFERED", "ACCEPTED", "REJECTED")
+ALLOCATION_STATUSES = ("OFFERED", "ACCEPTED", "REJECTED", "WITHDRAWN", "EXPIRED")
 RESERVING = ("OFFERED", "ACCEPTED")
 COORDINATION_STATUSES = ("CONTACTS_SHARED", "PICKUP_ARRANGED", "HANDED_OVER")
 
@@ -27,6 +27,8 @@ class NgoFoodRequest(UUIDPrimaryKey, Timestamps, Base):
         CheckConstraint(_in("status", REQUEST_STATUSES), name="status"),
         CheckConstraint("quantity_value > 0", name="quantity_positive"),
         Index("ix_ngo_food_requests_org_status", "recipient_organization_id", "status"),
+        Index("uq_ngo_food_requests_active_bucket", "recipient_organization_id", "food_category_code", "unit_code",
+              unique=True, postgresql_where=text("status = 'OPEN'")),  # fmt: skip
     )
     recipient_organization_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("organizations.id"), nullable=False)
     created_by: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id"), nullable=False)
@@ -77,6 +79,7 @@ class Allocation(UUIDPrimaryKey, Timestamps, Base):
     recipient_organization_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("organizations.id"), nullable=False, index=True
     )
+    food_category_code: Mapped[str] = mapped_column(String(40), ForeignKey("food_categories.code"), nullable=False)
     unit_code: Mapped[str] = mapped_column(String(24), ForeignKey("measurement_units.code"), nullable=False)
     quantity_value: Mapped[Decimal] = mapped_column(Numeric(14, 3), nullable=False)
     status: Mapped[str] = mapped_column(String(16), nullable=False, server_default="OFFERED")
@@ -85,6 +88,24 @@ class Allocation(UUIDPrimaryKey, Timestamps, Base):
     decided_by: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("users.id"))
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     decision_reason: Mapped[str | None] = mapped_column(Text)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
+
+
+class FoodCategoryCompatibility(UUIDPrimaryKey, Timestamps, Base):
+    """Explicitly configured cross-category pair: donated food of one category may serve a request of another.
+
+    Same-category matches need no row. Unlisted pairs are incompatible. Directional by design.
+    """
+
+    __tablename__ = "food_category_compatibilities"
+    __table_args__ = (
+        CheckConstraint("donation_category_code <> request_category_code", name="distinct_pair"),
+        Index("uq_food_category_compatibilities_pair", "donation_category_code", "request_category_code", unique=True),
+    )
+    donation_category_code: Mapped[str] = mapped_column(String(40), ForeignKey("food_categories.code"), nullable=False)
+    request_category_code: Mapped[str] = mapped_column(String(40), ForeignKey("food_categories.code"), nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
+    policy_reference: Mapped[str] = mapped_column(Text, nullable=False)
 
 
 class AllocationEvent(UUIDPrimaryKey, Base):

@@ -103,7 +103,10 @@ def test_constraints_cannot_be_bypassed(f):
     small = _request(f, f.ngo2, "5")
     win2 = _window(f, f.ngo2, "50")
     assert _offer(f, d, small, win2, "6").json()["error"]["code"] == "DEMAND_EXCEEDED"
-    big = _request(f, f.ngo2, "100")
+    inc = f.post(f"{API}/ngo/requests/{small['id']}/increase", json={"additional_quantity": "95", "reason": "More families"},
+                 headers=f.ngo2)  # fmt: skip
+    assert inc.status_code == 200 and inc.json()["data"]["quantity_value"] == "100.000"
+    big = small
     assert _offer(f, d, big, win2, "41").json()["error"]["code"] == "SUPPLY_EXCEEDED"
     assert _offer(f, d, big, win, "5").json()["error"]["code"] == "CAPACITY_WINDOW_INVALID"
     rev = submit(f, draft(f)["id"], ["DECL_SYNTH"]).json()["data"]  # UNDER_REVIEW, not eligible yet

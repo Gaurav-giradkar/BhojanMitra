@@ -61,6 +61,14 @@ class AllocationIn(BaseModel):
     capacity_window_id: UUID
     quantity_value: Decimal = _QTY
     reason: str = Field(min_length=1, max_length=2000)
+    donation_category_code: str | None = Field(default=None, min_length=1, max_length=40)
+    expires_in_minutes: int | None = Field(default=None, ge=5, le=2880)
+
+
+class IncreaseIn(BaseModel):
+    model_config = _STRICT
+    additional_quantity: Decimal = _QTY
+    reason: str = Field(min_length=1, max_length=2000)
 
 
 class CoordinationIn(BaseModel):

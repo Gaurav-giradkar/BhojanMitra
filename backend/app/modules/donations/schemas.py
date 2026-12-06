@@ -89,6 +89,7 @@ class PolicyRule(BaseModel):
     code: str = Field(pattern=r"^[A-Z0-9_]{2,60}$")
     type: Literal[RULE_TYPES]  # type: ignore[valid-type]
     outcome: Literal["FAIL", "REVIEW_REQUIRED"]
+    missing_outcome: Literal["FAIL", "REVIEW_REQUIRED"] | None = None
     safe_message: str = Field(min_length=1, max_length=500)
     category_codes: list[str] = Field(default_factory=list, max_length=50)
     text: str | None = Field(default=None, max_length=1000)

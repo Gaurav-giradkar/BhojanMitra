@@ -98,7 +98,7 @@ export function AdminMatchingPage() {
       <PageHeader
         title={d ? `Match ${d.reference}` : 'Match donation'}
         crumbs={[{ label: 'Operations', to: '/admin' }, { label: 'Matching' }]}
-        description="Requests in the same unit from verified NGOs whose required date is after the donation becomes available."
+        description="Open requests from verified NGOs in the same unit and a compatible food category (same category, or an explicitly configured pair)."
       />
       {q.loading && !q.data && <Skeleton rows={4} />}
       {q.error && <ErrorState error={q.error} onRetry={q.reload} />}
@@ -140,7 +140,9 @@ export function AdminMatchingPage() {
                 {c.distance_km != null && (
                   <span className="text-ink-soft">· {c.distance_km} km away</span>
                 )}
-                {!c.same_category && <Badge tone="warning" label="Different category" />}
+                {!c.same_category && (
+                  <Badge tone="warning" label="Configured cross-category pair" />
+                )}
               </p>
               {pick === c.id && <OfferForm c={c} donationId={d.id} />}
             </Card>

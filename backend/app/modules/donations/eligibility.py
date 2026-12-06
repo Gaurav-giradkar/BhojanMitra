@@ -12,6 +12,7 @@ RULE_TYPES = (
     "USE_BY_COVERS_AVAILABILITY",
 )
 ITEM_FIELDS = ("prepared_at", "declared_use_by_at", "handling_notes")
+MISSING = ("PREPARED_AT_MISSING", "USE_BY_MISSING")
 _SEVERITY = {"PASS": 0, "REVIEW_REQUIRED": 1, "FAIL": 2}
 
 
@@ -49,7 +50,9 @@ def _item_check(rule: dict, item: dict, facts: dict) -> tuple[str, str] | None:
         return ("TIME_LIMIT_EXCEEDED", rule["safe_message"]) if hours > Decimal(str(rule["max_hours"])) else None
     if t == "USE_BY_COVERS_AVAILABILITY":
         use_by = _dt(item.get("declared_use_by_at"))
-        bad = use_by is not None and use_by < _dt(facts["available_until"])  # type: ignore[operator]
+        if use_by is None:
+            return ("USE_BY_MISSING", "A use-by time is needed to evaluate this condition.")
+        bad = use_by < _dt(facts["available_until"])  # type: ignore[operator]
         return ("USE_BY_BEFORE_WINDOW_END", rule["safe_message"]) if bad else None
     return None
 
@@ -73,7 +76,8 @@ def evaluate(rules: list[dict], facts: dict) -> tuple[str, list[dict[str, Any]]]
             if miss is None:
                 rows.append(_row(rule, "PASS", "CONDITION_MET", "Condition met.", item["index"]))
             else:
-                result = "REVIEW_REQUIRED" if miss[0] == "PREPARED_AT_MISSING" else rule["outcome"]
+                # Unknown facts never pass; they take the rule's configured missing_outcome, else its outcome.
+                result = rule.get("missing_outcome") or rule["outcome"] if miss[0] in MISSING else rule["outcome"]
                 rows.append(_row(rule, result, miss[0], miss[1], item["index"]))
     worst = max((r["result"] for r in rows), key=_SEVERITY.__getitem__, default="PASS")
     return worst, rows
