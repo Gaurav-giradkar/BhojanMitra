@@ -52,3 +52,11 @@ Donor, NGO/Recipient, Volunteer, Admin (beneficiaries have no accounts in the MV
 - Tests: backend 7 new (test_donor_workspace.py), all backend pass; frontend 10 new, 26 total pass
 - Blockers: Firebase config/service account absent in this environment (browser sign-in impossible, UI not verified e2e); no donation-level title field in schema; expiry job not scheduled; evaluator gaps (missing use-by passes, missing prepared_at downgrades FAIL to review) are pre-existing backend logic
 - 2026-12-06 (later): Firebase web config + service account added; /ready firebase_auth ok (revocation checks on). Browser-verified: sign-in, dashboard, multi-item create+submit, list badges, re-run eligibility dialog -> rule reasons + history. Seeded local test donor (see test_credentials.md), org "E2E Test Kitchen" (verified), synthetic policy "e2e-test-1" published in local dev DB only. Testing agent iteration_2 aborted (no findings).
+
+## 2026-12-06 — Admin Operations + NGO–Donor connection (migration 0006)
+- Tables: ngo_food_requests, receiving_capacity_windows, allocations (partial unique live pair), allocation_events (append-only), donor_ngo_connections
+- APIs: /ngo/requests, /ngo/capacity-windows, /ngo/offers (+accept/reject), /connections (+coordination), /admin/operations/overview, /admin/matching/donations(+/candidates), /admin/ngo-requests, /admin/allocations (GET, POST authorize w/ Idempotency-Key)
+- Rules: same-unit matching (any category), partial split, eligibility PASS/APPROVED, supply/demand/capacity checked under row locks, no overrides, admin conflict-of-interest block (also on eligibility review), contacts only after acceptance
+- UI: /admin (Operations), /admin/eligibility, /admin/matching/:id, /ngo, /connections/:id, connections card on donor dashboard + NGO workspace
+- Tests: backend all pass (6 new in test_allocations.py); frontend 26 pass; browser E2E verified by main agent; testing agent iteration_3 aborted (no findings)
+- Not built: offer withdrawal by admin, expiry of offers, notification deep links, pickup/delivery/OTP modules
