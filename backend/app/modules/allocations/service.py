@@ -123,12 +123,19 @@ def legacy_held(db: Session, d: Donation) -> dict[tuple[str, str], Decimal]:
 
 
 def item_availability(db: Session, d: Donation) -> list[dict[str, Any]]:
-    """Per item: original quantity minus active verified reservations."""
+    """Per item: original quantity minus active verified reservations.
+
+    allocatable_quantity additionally caps each item at its bucket's remainder after unresolved legacy holds,
+    which are never attributed to a specific item.
+    """
     reserved = item_reserved(db, [it.id for it in d.items])
+    bucket_free = bucket_remaining(db, d)
     return [{"donation_item_id": str(it.id), "position": it.position, "food_category_code": it.food_category_code,
              "food_description": it.food_description, "unit_code": it.unit_code,
              "quantity_value": _q(it.quantity_value), "reserved_quantity": _q(reserved.get(it.id, ZERO)),
              "available_quantity": _q(max(it.quantity_value - reserved.get(it.id, ZERO), ZERO)),
+             "allocatable_quantity": _q(max(min(it.quantity_value - reserved.get(it.id, ZERO),
+                                                bucket_free.get((it.food_category_code, it.unit_code), ZERO)), ZERO)),
              "declared_use_by_at": _iso(it.declared_use_by_at)} for it in d.items]  # fmt: skip
 
 
@@ -471,7 +478,8 @@ def _default_items(db: Session, d: Donation, cat: str, unit: str, qty: Decimal) 
     return [(bucket[0], qty)]
 
 
-def _check_item_reservations(db: Session, sel: list[tuple[DonationItem, Decimal]], cat: str, qty: Decimal) -> None:
+def _check_item_reservations(db: Session, d: Donation, sel: list[tuple[DonationItem, Decimal]], cat: str,
+                             qty: Decimal) -> None:  # fmt: skip
     total = ZERO
     for n, (it, q) in enumerate(sel):
         if it.food_category_code != cat:
@@ -486,6 +494,16 @@ def _check_item_reservations(db: Session, sel: list[tuple[DonationItem, Decimal]
         if q > free:
             raise _conflict("ITEM_SUPPLY_EXCEEDED",
                             f"Only {_q(max(free, ZERO))} {it.unit_code} of '{it.food_description}' is still unreserved.")  # fmt: skip
+    # Unresolved legacy holds are bucket-level: they consume aggregate quantity of every item in the bucket.
+    unit = sel[0][0].unit_code
+    held = legacy_held(db, d).get((cat, unit), ZERO)
+    bucket = [it for it in d.items if it.food_category_code == cat and it.unit_code == unit]
+    all_reserved = item_reserved(db, [it.id for it in bucket])
+    verified_free = sum((it.quantity_value - all_reserved.get(it.id, ZERO) for it in bucket), ZERO)
+    if qty > verified_free - held:
+        raise _conflict("LEGACY_HOLD_CONFLICT",
+                        f"Only {_q(max(verified_free - held, ZERO))} {unit} can be reserved: unresolved historical "
+                        f"allocations still hold {_q(held)} {unit} of this category.")  # fmt: skip
 
 
 def authorize(db: Session, admin: Principal, body: AllocationIn) -> dict[str, Any]:
@@ -515,10 +533,13 @@ def authorize(db: Session, admin: Principal, body: AllocationIn) -> dict[str, An
     cat = _pick_bucket(db, d, r, hint)
     _check_unit(db, r.unit_code, qty, "quantity_value")
     if qty > bucket_remaining(db, d).get((cat, r.unit_code), ZERO):
-        raise _conflict("SUPPLY_EXCEEDED", "The quantity exceeds what is left of this donation in that category and unit.")
+        held = legacy_held(db, d).get((cat, r.unit_code), ZERO)
+        extra = f" Unresolved historical allocations hold {_q(held)} {r.unit_code} of it." if held > 0 else ""
+        raise _conflict("SUPPLY_EXCEEDED", "The quantity exceeds what is left of this donation in that category and unit."
+                        + extra)  # fmt: skip
     if selected is None:
         selected = _default_items(db, d, cat, r.unit_code, qty)
-    _check_item_reservations(db, selected, cat, qty)
+    _check_item_reservations(db, d, selected, cat, qty)
     if qty > r.quantity_value - _reserved(db, Allocation.request_id, r.id):
         raise _conflict("DEMAND_EXCEEDED", "The quantity exceeds the NGO's remaining requirement.")
     if (w.organization_id != r.recipient_organization_id or w.status != "ACTIVE" or w.unit_code != r.unit_code

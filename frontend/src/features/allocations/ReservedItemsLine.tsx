@@ -6,7 +6,7 @@ export function ReservedItemsLine({ a }: { a: Allocation }) {
     return (
       <p className="text-xs font-semibold text-chili" data-testid={`allocation-provenance-unresolved-${a.id}`}>
         Historical allocation: exact donation items were never recorded. It keeps its reservation but cannot enter pickup,
-        handover or receipt until an administrator resolves it.
+        handover or receipt until an administrator assigns its exact items under Operations → Unresolved historical allocations.
       </p>
     );
   return (

@@ -55,7 +55,23 @@ export interface ItemAvailability {
   quantity_value: string;
   reserved_quantity: string;
   available_quantity: string;
+  allocatable_quantity: string;
   declared_use_by_at: string | null;
+}
+
+export interface LegacyAllocation extends Allocation {
+  task_status: string | null;
+  receipt_lines: {
+    receipt_item_id: string;
+    donation_item_id: string;
+    food_description: string;
+    unit_code: string;
+    presented_quantity: string | null;
+    accepted_quantity: string | null;
+    rejected_quantity: string | null;
+    unaccounted_quantity: string | null;
+  }[];
+  bucket_items: ItemAvailability[];
 }
 
 export interface ReservedItem {

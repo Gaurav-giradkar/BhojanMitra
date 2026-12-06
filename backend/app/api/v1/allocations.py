@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from app.core.idempotency import run_idempotent
 from app.core.responses import envelope
 from app.db.session import get_db
+from app.modules.allocations import provenance
 from app.modules.allocations import service as svc
 from app.modules.allocations.api_deps import connection_scope
 from app.modules.allocations.schemas import (
@@ -15,6 +16,7 @@ from app.modules.allocations.schemas import (
     CoordinationIn,
     IncreaseIn,
     OptionalReasonIn,
+    ProvenanceResolutionIn,
     ReasonIn,
     RequestIn,
     WindowIn,
@@ -211,6 +213,23 @@ def admin_authorize(
     body = payload.model_dump(mode="json")
     return run_idempotent(db, admin, "allocations.authorize", idempotency_key, body, 201,
                           lambda: envelope(svc.authorize(db, admin, payload)))  # fmt: skip
+
+
+@router.get("/admin/allocations/legacy-unresolved")
+def admin_legacy_unresolved(_: Principal = Depends(require_admin), db: Session = Depends(get_db)) -> dict:
+    return envelope(provenance.list_unresolved(db))
+
+
+@router.post("/admin/allocations/{allocation_id}/resolve-provenance")
+def admin_resolve_provenance(
+    allocation_id: uuid.UUID,
+    payload: ProvenanceResolutionIn,
+    admin: Principal = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> dict:
+    data = provenance.resolve(db, admin, allocation_id, payload.items, payload.reason)
+    db.commit()
+    return envelope(data)
 
 
 @router.post("/admin/allocations/{allocation_id}/withdraw")

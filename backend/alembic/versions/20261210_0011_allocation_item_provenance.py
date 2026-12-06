@@ -23,27 +23,32 @@ depends_on: str | Sequence[str] | None = None
 TOTAL_CHECK_FN = """
 CREATE OR REPLACE FUNCTION allocation_reservation_total_check() RETURNS trigger AS $$
 DECLARE
+    ids uuid[];
     aid uuid;
     a_qty numeric;
     a_prov text;
     total numeric;
 BEGIN
     IF TG_TABLE_NAME = 'allocations' THEN
-        aid := NEW.id;
+        ids := ARRAY[NEW.id];
+    ELSIF TG_OP = 'INSERT' THEN
+        ids := ARRAY[NEW.allocation_id];
     ELSIF TG_OP = 'DELETE' THEN
-        aid := OLD.allocation_id;
+        ids := ARRAY[OLD.allocation_id];
+    ELSIF NEW.allocation_id IS DISTINCT FROM OLD.allocation_id THEN
+        ids := ARRAY[OLD.allocation_id, NEW.allocation_id];
     ELSE
-        aid := NEW.allocation_id;
+        ids := ARRAY[NEW.allocation_id];
     END IF;
-    SELECT quantity_value, provenance_status INTO a_qty, a_prov FROM allocations WHERE id = aid;
-    IF NOT FOUND OR a_prov <> 'VERIFIED' THEN
-        RETURN NULL;
-    END IF;
-    SELECT coalesce(sum(quantity_value), 0) INTO total FROM allocation_item_reservations WHERE allocation_id = aid;
-    IF total <> a_qty THEN
-        RAISE EXCEPTION 'allocation % item reservations total % but allocation quantity is %', aid, total, a_qty
-            USING ERRCODE = '23514';
-    END IF;
+    FOREACH aid IN ARRAY ids LOOP
+        SELECT quantity_value, provenance_status INTO a_qty, a_prov FROM allocations WHERE id = aid;
+        CONTINUE WHEN NOT FOUND OR a_prov <> 'VERIFIED';
+        SELECT coalesce(sum(quantity_value), 0) INTO total FROM allocation_item_reservations WHERE allocation_id = aid;
+        IF total <> a_qty THEN
+            RAISE EXCEPTION 'allocation % item reservations total % but allocation quantity is %', aid, total, a_qty
+                USING ERRCODE = '23514';
+        END IF;
+    END LOOP;
     RETURN NULL;
 END;
 $$ LANGUAGE plpgsql;

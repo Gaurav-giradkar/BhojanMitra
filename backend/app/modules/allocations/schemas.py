@@ -83,3 +83,9 @@ class CoordinationIn(BaseModel):
     model_config = _STRICT
     coordination_status: Literal["PICKUP_ARRANGED", "HANDED_OVER"]
     note: str | None = Field(default=None, max_length=2000)
+
+
+class ProvenanceResolutionIn(BaseModel):
+    model_config = _STRICT
+    items: list[AllocationItemIn] = Field(min_length=1, max_length=50)
+    reason: str = Field(min_length=1, max_length=2000)

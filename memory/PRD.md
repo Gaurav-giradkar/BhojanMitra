@@ -90,3 +90,9 @@ Donor, NGO/Recipient, Volunteer, Admin (beneficiaries have no accounts in the MV
 - F-06: `_check_unit` enforces unit decimal_places (trailing zeros ignored, never rounds), positivity; applied to allocation items, OTP, receipt.
 - Tests added (not run): app/tests/test_f01_item_provenance.py, test_f02_distribution_expiry.py, test_f03_quarantine_release.py, test_f06_unit_precision.py, helper m0_flow.py
 - Next: Prompt 2 (F-04, F-05, F-07 ...) after Codex audit.
+
+## M0 correction (legacy reservation integrity) — implemented, NOT executed/tested
+- Legacy bucket holds subtracted in item allocatable_quantity (matching UI), explicit LEGACY_HOLD_CONFLICT check in authorize.
+- Admin workflow: GET /api/admin/allocations/legacy-unresolved, POST /api/admin/allocations/{id}/resolve-provenance (provenance.py); audit via allocation_events PROVENANCE_RESOLVED + audit_logs before/after. UI: Operations → Unresolved historical allocations.
+- Trigger fix: 0011 function corrected + migration 0012 re-applies (validates OLD and NEW allocation on move).
+- Tests: app/tests/test_m0_legacy_resolution.py
