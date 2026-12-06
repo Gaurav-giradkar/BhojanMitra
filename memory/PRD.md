@@ -1,0 +1,45 @@
+# BhojanMitra — Working PRD / Progress
+
+## Original problem statement
+Build BhojanMitra from scratch, following `BhojanMitra_Documentation/` (pack v1.2), which is the source of truth.
+Stack (mandated): React + Vite + TypeScript + Tailwind; FastAPI + SQLAlchemy + Alembic; PostgreSQL + PostGIS;
+Firebase Authentication; modular monolith. Do not swap in MongoDB, and do not swap Firebase without approval. No mocks. No invented business rules.
+
+## Personas
+Donor, NGO/Recipient, Volunteer, Admin (beneficiaries have no accounts in the MVP).
+
+## Milestones
+- [x] **M1 Project foundation** (2026-12-06)
+  - Backend: app factory, request-id middleware, error envelope, settings (fails fast), SQLAlchemy base with naming conventions, session, readiness checks, Firebase Admin adapter, 16 empty module packages, `/api/v1/health`, `/api/v1/ready`
+  - Alembic: env with GeoAlchemy2 helpers; migration 0001 adds the postgis, pgcrypto and citext extensions
+  - Local PostgreSQL 15 + PostGIS 3.3.2 via `scripts/dev_postgres.sh` (data in /app/.pgdata)
+  - Frontend: Vite shell, sidebar and workspaces, live System Status page, API client, Firebase client init
+  - Tooling: ruff, prettier, eslint, tsc, pytest (20, real PG), vitest (8), public regression suite (11), `scripts/check.sh`
+- [x] **M2 Firebase Authentication & identity** (2026-12-06)
+  - Admin SDK (service-account JSON via secret store), token verification with revocation and disabled-user checks, 10s clock skew
+  - Migration 0002: users, platform_admins, organizations, organization_memberships, volunteer_profiles, audit_logs (append-only trigger)
+  - GET/PATCH /api/v1/me, principal and capabilities, require_admin, active_organization() dependency, grant-admin CLI
+  - Frontend: Email/Password + Google sign-in, AuthProvider, RequireAuth (server capabilities), Account page, sign-out, optional Analytics
+  - Tests: backend 32 (incl. live Firebase), public 27, frontend 12; testing agent iteration_2 passed (2 minor fixes applied)
+- [x] **M3 UI/UX shell, onboarding, admin verification** (2026-12-06)
+  - Google: popup + redirect fallback, error mapping, iframe notice, /__/auth proxy; same-origin mode needs the OAuth redirect URI added by the user
+  - Design system (Button, Field, Card, Banner, Badge, Dialog, PageHeader, Skeleton/Empty/Error), role-based shell, org selector, notifications, banners
+  - Onboarding wizard (local draft and idempotent submit), org detail and edit, admin queue and detail with decisions and history
+  - Backend: migrations 0003 (verification events, notifications, idempotency) and 0004 (member_updated_at); 44 backend, 44 public and 16 frontend tests
+- [ ] Later: organizations → donations/eligibility → demand/inventory/capacity → matching/allocation → tasks → delivery/OTP/receipt → distribution → admin/incidents/audit → expiry job
+
+## Blockers / open decisions
+- Open: email uniqueness, and whether unverified emails are blocked (not decided by the docs).
+- Production PostgreSQL+PostGIS host not chosen. The Emergent deploy target does not provide PostgreSQL.
+- Documentation contradictions G1–G4 from the analysis are still unresolved (e.g. pickup shortfall, net vs offerable ranking).
+
+## 2026-12-06 — Same-origin auth prep + multi-org Donor/NGO contexts
+- Google OAuth client now accepts redirect URI `<preview>/__/auth/handler` (createAuthUri probe → 302 to account chooser, no redirect_uri_mismatch).
+- Vite proxies `/__/auth/*` to `bhojanmitra-4b958.firebaseapp.com` (handler, handler.js, iframe → 200).
+- Pending: set secret VITE_FIREBASE_AUTH_DOMAIN=`same-origin` (firebase.ts resolves it to window.location.host), restart frontend, then user verifies Google sign-in in a normal tab. Google sign-in NOT marked complete.
+- Multi-org: sidebar workspace entry follows the ACTIVE org (Locked/Access); selector shows type; switching on /donor↔/ngo navigates; workspace pages check active-org context and offer switch; NGO/Donor modules listed as "Not available yet"; active org stored per user id.
+- Tested: iteration_5 (all flows pass; backend 44+44+25).
+- Remaining modules (not built): donation registration & eligibility, NGO demand, inventory + ledger, receiving capacity windows, matching & allocation, incoming offers, pickup & delivery, OTP receipt, NGO distribution, volunteer onboarding/tasks.
+- Open: platform terms acceptance step (USER_FLOWS §2 step 4) needs terms text; no way to archive test organizations.
+- 2026-12-06 (later): secure-settings save for VITE_FIREBASE_AUTH_DOMAIN never arrived (card skipped twice). Same-origin enabled via preview-only flag VITE_FIREBASE_AUTH_SAME_ORIGIN=true in git-ignored frontend/.env. Production builds lack the /__/auth proxy and the flag, so they fall back to firebaseapp.com.
+- iteration_6: popup + redirect both route via <preview>/__/auth/handler; Google accepts redirect_uri; /me 200 with token, 401 without/invalid. Awaiting user's manual Google sign-in in a normal Chrome tab.

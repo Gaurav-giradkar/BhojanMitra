@@ -21,3 +21,23 @@ build/
 # System
 .DS_Store
 Thumbs.db
+# Local PostgreSQL data (dev container)
+.pgdata/
+
+# Tooling caches
+.pytest_cache/
+.ruff_cache/
+coverage/
+*.tsbuildinfo
+
+# Emergent environment files
+.emergent/
+
+# Internal screenshots
+.screenshots/
+
+# Generated test reports
+test_reports/
+
+# Test credentials
+memory/test_credentials.md
