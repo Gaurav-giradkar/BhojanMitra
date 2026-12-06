@@ -5,7 +5,7 @@
 
 <div align="center">
 
-<img src="assets/readme/bhojanmitra-story.webp" alt="BhojanMitra — Turning surplus food into hope" width="100%" />
+<img src="assets/readme/bhojanmitra-story.png" alt="BhojanMitra — Turning surplus food into hope" width="100%" />
 
 </div>
 
