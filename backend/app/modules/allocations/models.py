@@ -117,9 +117,9 @@ class AllocationItemReservation(UUIDPrimaryKey, Base):
         CheckConstraint("quantity_value > 0", name="quantity_positive"),
         UniqueConstraint("allocation_id", "donation_item_id", name="uq_allocation_item_reservations_allocation_item"),
         ForeignKeyConstraint(["allocation_id", "donation_id"], ["allocations.id", "allocations.donation_id"],
-                             name="fk_allocation_item_reservations_allocation_donation"),  # fmt: skip
+                             name="fk_allocation_item_reservations_allocation_donation"),
         ForeignKeyConstraint(["donation_item_id", "donation_id"], ["donation_items.id", "donation_items.donation_id"],
-                             name="fk_allocation_item_reservations_item_donation"),  # fmt: skip
+                             name="fk_allocation_item_reservations_item_donation"),
         Index("ix_allocation_item_reservations_donation_item_id", "donation_item_id"),
         Index("ix_allocation_item_reservations_allocation_id", "allocation_id"),
     )

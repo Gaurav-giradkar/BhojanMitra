@@ -142,6 +142,7 @@ def test_compatibility_admin_lifecycle(g, db):
     url = f"{API}/admin/category-compatibility"
     body = {"donation_category_code": "BAKERY", "request_category_code": "PREPARED_MEAL",
             "policy_reference": "TEST-ONLY synthetic pair"}  # fmt: skip
+    _drop_pair(db)
     assert g.post(url, json=body, headers=g.ngo).status_code == 403
     assert g.get(url, headers=H(g)).status_code == 403
     assert g.post(url, json={**body, "request_category_code": "BAKERY"}, headers=ADMIN).status_code == 422
@@ -163,9 +164,16 @@ def test_compatibility_admin_lifecycle(g, db):
         actions = set(db.scalars(select(AuditLog.action).where(AuditLog.entity_id == uuid.UUID(pid))))
         assert {"CATEGORY_COMPATIBILITY_CREATED", "CATEGORY_COMPATIBILITY_DEACTIVATED",
                 "CATEGORY_COMPATIBILITY_ACTIVATED"} <= actions  # fmt: skip
-    finally:  # keep the isolated test database free of cross-test policy
-        db.execute(text("UPDATE food_category_compatibilities SET is_active = false WHERE id = :i"), {"i": pid})
-        db.commit()
+    finally:  # keep the isolated test database free of cross-test policy (repeatable runs)
+        db.rollback()
+        _drop_pair(db)
+
+
+def _drop_pair(db) -> None:
+    """Removes the TEST-ONLY pair (referenced by audit history only) so every run starts clean."""
+    db.execute(text("DELETE FROM food_category_compatibilities WHERE donation_category_code = 'BAKERY' "
+                    "AND request_category_code = 'PREPARED_MEAL'"))  # fmt: skip
+    db.commit()
 
 
 # ---------- notifications ----------
@@ -211,3 +219,15 @@ def test_legacy_unresolved_is_paginated(g, db):
     assert r.status_code == 200 and r.json()["meta"]["page_size"] == 1 and len(r.json()["data"]) <= 1
     assert isinstance(r.json()["meta"]["total"], int)
     assert g.get(f"{API}/admin/allocations/legacy-unresolved?page_size=500", headers=ADMIN).status_code == 422
+
+
+def test_concurrent_compatibility_create_returns_conflict_not_500(g, db):
+    _drop_pair(db)
+    body = {"donation_category_code": "BAKERY", "request_category_code": "PREPARED_MEAL",
+            "policy_reference": "TEST-ONLY concurrent pair"}  # fmt: skip
+    try:
+        res = parallel(2, lambda i: TestClient(g.app).post(f"{API}/admin/category-compatibility", json=body,
+                                                           headers=ADMIN).status_code)  # fmt: skip
+        assert sorted(res) == [201, 409]
+    finally:
+        _drop_pair(db)

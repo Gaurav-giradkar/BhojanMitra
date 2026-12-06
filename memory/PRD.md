@@ -96,3 +96,12 @@ Donor, NGO/Recipient, Volunteer, Admin (beneficiaries have no accounts in the MV
 - Admin workflow: GET /api/admin/allocations/legacy-unresolved, POST /api/admin/allocations/{id}/resolve-provenance (provenance.py); audit via allocation_events PROVENANCE_RESOLVED + audit_logs before/after. UI: Operations → Unresolved historical allocations.
 - Trigger fix: 0011 function corrected + migration 0012 re-applies (validates OLD and NEW allocation on move).
 - Tests: app/tests/test_m0_legacy_resolution.py
+
+## Consolidated M1–M4 pass (2026-12) — executed against local isolated PostgreSQL 15/PostGIS
+- Env: local cluster via scripts/dev_postgres.sh (/app/.pgdata); backend/.env + frontend/.env created locally (gitignored).
+- Added: receipt-shortfall reconciliation (request reopen / shortfall record), volunteer UNAVAILABLE + duplicate-assignment guard with row lock,
+  admin category-compatibility API + UI, notifications read-all, legacy-unresolved pagination, migration 0013 (movement sign + non-negative lot balance trigger),
+  scripts/verify_migrations.sh, isDemoSession guard when Firebase unconfigured.
+- Results: backend 140 passed / 3 skipped (Firebase live) twice consecutively; frontend typecheck/lint/format/vitest 26/26/build OK; migration round-trip 0013→0010→0013 OK.
+- BLOCKED: browser E2E + /app/tests public suites (Firebase config missing).
+- Open questions (undocumented, not built): volunteer service-area/transport-capacity/scheduling overlap rules; inventory adjustments/transfers/consumption semantics; NGO request field editing beyond increase/cancel; user/role management UI; policy re-evaluation of already-evaluated donations; BhojanMitra_Documentation/ pack missing from repo.

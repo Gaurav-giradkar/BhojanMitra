@@ -137,8 +137,15 @@ def reconcile_request_after_receipt(db: Session, p: Principal, rid: uuid.UUID) -
         r.status_reason = note + " Another open request already covers this category and unit."
         action = "NGO_REQUEST_SHORTFALL_RECORDED"
     else:
-        r.status, r.status_reason = "OPEN", note + " Reopened automatically."
-        action = "NGO_REQUEST_REOPENED"
+        try:
+            with db.begin_nested():  # a concurrently created OPEN request for the bucket wins the partial unique index
+                r.status, r.status_reason = "OPEN", note + " Reopened automatically."
+                db.flush()
+            action = "NGO_REQUEST_REOPENED"
+        except IntegrityError:
+            db.refresh(r)
+            r.status_reason = note + " Another open request already covers this category and unit."
+            action = "NGO_REQUEST_SHORTFALL_RECORDED"
     record_audit(db, action=action, entity_type="ngo_food_request", entity_id=r.id, actor_user_id=p.user.id,
                  actor_type="USER", before={"status": "FULFILLED"},
                  after={"status": r.status, "shortfall_quantity": _q(short)}, reason=note)  # fmt: skip
@@ -402,8 +409,12 @@ def create_compat(db: Session, admin: Principal, donation_cat: str, request_cat:
         raise _conflict("COMPATIBILITY_EXISTS", "This pair already exists; activate or deactivate it instead.")
     c = FoodCategoryCompatibility(donation_category_code=donation_cat, request_category_code=request_cat,
                                   policy_reference=policy_reference)  # fmt: skip
-    db.add(c)
-    db.flush()
+    try:
+        with db.begin_nested():  # a concurrent create of the same pair hits the unique index
+            db.add(c)
+            db.flush()
+    except IntegrityError:
+        raise _conflict("COMPATIBILITY_EXISTS", "This pair already exists; activate or deactivate it instead.") from None
     record_audit(db, action="CATEGORY_COMPATIBILITY_CREATED", entity_type="food_category_compatibility", entity_id=c.id,
                  actor_user_id=admin.user.id, actor_type="ADMIN", after=compat_dict(c), reason=policy_reference)  # fmt: skip
     return compat_dict(c)
