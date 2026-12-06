@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, String
+from sqlalchemy import Boolean, text, CheckConstraint, DateTime, ForeignKey, Index, String
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.types import Uuid
 
@@ -26,6 +26,7 @@ class User(UUIDPrimaryKey, Timestamps, Base):
     )
 
     firebase_uid: Mapped[str] = mapped_column(String(128), nullable=False, unique=True)
+    is_demo: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
     # Email uniqueness is an open product decision (§14); indexed but not unique.
     email: Mapped[str | None] = mapped_column(String(320))
     display_name: Mapped[str] = mapped_column(String(160), nullable=False)

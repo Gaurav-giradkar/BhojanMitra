@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { Button } from '../../components/ui/Button';
 import { ReasonDialog } from './actions';
 import { useAction } from './useAction';
+import { AdminLogistics } from '../logistics/AdminLogistics';
 import { Link, useLocation } from 'react-router-dom';
 import { Badge } from '../../components/ui/Badge';
 import { PageHeader } from '../../components/ui/PageHeader';
@@ -254,6 +255,7 @@ export function AdminOperationsPage() {
           render={(a) => <AllocRow key={a.id} a={a} />}
         />
       </div>
+      <AdminLogistics />
       <p className="text-sm">
         <Link
           className="font-semibold underline"

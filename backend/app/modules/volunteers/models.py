@@ -27,3 +27,7 @@ class VolunteerProfile(UUIDPrimaryKey, Timestamps, Base):
     availability_status: Mapped[str] = mapped_column(String(20), nullable=False, server_default="UNAVAILABLE")
     home_location = mapped_column(Geography(geometry_type="POINT", srid=4326, spatial_index=True), nullable=True)
     emergency_contact: Mapped[str | None] = mapped_column(String(32))
+    service_area: Mapped[str | None] = mapped_column(String(200))
+    vehicle_type: Mapped[str | None] = mapped_column(String(20))
+    vehicle_capacity: Mapped[str | None] = mapped_column(String(200))
+    availability_notes: Mapped[str | None] = mapped_column(String(500))

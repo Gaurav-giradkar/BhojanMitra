@@ -73,3 +73,12 @@ Donor, NGO/Recipient, Volunteer, Admin (beneficiaries have no accounts in the MV
 - Offers: WITHDRAWN (admin, reason) and EXPIRED (expires_at; default OFFER_EXPIRY_MINUTES=120, per-offer expires_in_minutes); accept after expiry -> OFFER_EXPIRED; expire job idempotent (SKIP LOCKED); cron .emergent/crons.yml every 15 min -> POST /api/v1/internal/cron/expiries (WEBHOOK_CRON_SECRET).
 - Tests: backend 85 pass (14 new in test_integrity.py); frontend 26 pass.
 - Remaining (not built): volunteer/pickup/delivery/OTP, receipt, inventory, distribution, judge demo mode, Google profile autofill, event donations, policy admin UI.
+
+## 2026-12-06 — Logistics, inventory, distribution, incidents, landing + demo (migrations 0009, 0010) — UNTESTED by user request
+- Volunteer profile (service area, transport, capacity, availability) + admin verification; /volunteer workspace
+- Pickup task auto-created on NGO acceptance (unique per allocation); admin assign/reassign; volunteer accept/decline, PICKED_UP → IN_TRANSIT → DELIVERED; append-only task_events timeline
+- OTP: NGO issues 6-digit code (salted SHA-256 stored, 30 min, 5 attempts, single use, superseded on reissue); volunteer verifies + presented qty per donation item; NGO confirms accepted/rejected/unaccounted (must sum to presented); only accepted creates inventory lots + RECEIPT movement; discrepancy auto-incident
+- Inventory: lots with use-by, append-only movements (unique source key), balance derived; dispose with reason; quarantined/expired lots blocked
+- Distribution: RESERVED (reserves stock) → CONFIRMED (deducts) / CANCELLED (releases); beneficiary count
+- Incidents: report (org/volunteer), admin investigate/resolve, CRITICAL food-quality/spoilage quarantines lot, resolve can release lot
+- Landing page at / with lifecycle + demo; POST /api/v1/demo/session (DEMO_MODE_ENABLED) creates per-click Firebase custom-token user + fictional demo org (is_demo); demo/real boundary in matching and volunteer assignment; DEMO MODE banner with reset; no admin demo

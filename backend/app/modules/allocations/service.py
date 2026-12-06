@@ -330,6 +330,7 @@ def candidates(db: Session, donation_id: uuid.UUID) -> dict[str, Any]:
     if d.status not in ALLOCATABLE or not _eligible(db, d):
         raise _conflict("DONATION_NOT_ALLOCATABLE", "Only available donations with a passed eligibility check can be matched.")
     buckets = {k: q for k, q in bucket_remaining(db, d).items() if q > 0}
+    donor_is_demo = db.get(Organization, d.donor_organization_id).is_demo  # type: ignore[union-attr]
     pairs = compatible_pairs(db)
     rows = db.execute(select(NgoFoodRequest, Organization).join(Organization, Organization.id == NgoFoodRequest.recipient_organization_id)
                       .where(NgoFoodRequest.status == "OPEN", NgoFoodRequest.unit_code.in_({u for _, u in buckets}),
@@ -338,7 +339,7 @@ def candidates(db: Session, donation_id: uuid.UUID) -> dict[str, Any]:
     out = []
     for r, o in rows:
         req = request_dict(db, r, o.display_name)
-        if not _org_ok(o) or Decimal(req["remaining_quantity"]) <= 0:
+        if not _org_ok(o) or o.is_demo != donor_is_demo or Decimal(req["remaining_quantity"]) <= 0:
             continue
         dist = None
         if d.pickup_location is not None and o.location is not None:
@@ -389,7 +390,10 @@ def authorize(db: Session, admin: Principal, body: AllocationIn) -> dict[str, An
         raise _conflict("DONATION_NOT_ALLOCATABLE", "The donation is not available for allocation.")
     if not _eligible(db, d):
         raise _conflict("ELIGIBILITY_NOT_PASSED", "The donation has not passed eligibility.")
-    if r.status != "OPEN" or not _org_ok(db.get(Organization, r.recipient_organization_id)):
+    recipient = db.get(Organization, r.recipient_organization_id)
+    if recipient is not None and recipient.is_demo != db.get(Organization, d.donor_organization_id).is_demo:  # type: ignore[union-attr]
+        raise _conflict("DEMO_BOUNDARY", "Demo and real organizations can never be matched.")
+    if r.status != "OPEN" or not _org_ok(recipient):
         raise _conflict("REQUEST_NOT_OPEN", "The NGO request is not open or the NGO is not verified and active.")
     if r.required_by < d.available_from:
         raise _conflict("REQUEST_DATE_MISMATCH", "The NGO needs the food before the donation becomes available.")
@@ -454,6 +458,9 @@ def accept(db: Session, p: Principal, org_id: uuid.UUID, aid: uuid.UUID, reason:
     db.add(c)
     db.flush()
     _log(db, a, "ACCEPTED", p, reason, {"connection_id": str(c.id)})
+    from app.modules.logistics.service import create_task_for  # local import avoids a module cycle
+
+    create_task_for(db, a)
     donations._event(db, d, "ALLOCATION_ACCEPTED", p, data={"allocation_id": str(a.id)})
     r = db.scalars(select(NgoFoodRequest).where(NgoFoodRequest.id == a.request_id).with_for_update()).one()
     if _sum(db, Allocation.request_id == r.id, Allocation.status == "ACCEPTED") >= r.quantity_value:

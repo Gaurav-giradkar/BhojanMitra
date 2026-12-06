@@ -9,6 +9,7 @@ from app.core.idempotency import run_idempotent
 from app.core.responses import envelope
 from app.db.session import get_db
 from app.modules.allocations import service as svc
+from app.modules.allocations.api_deps import connection_scope
 from app.modules.allocations.schemas import (
     AllocationIn,
     CoordinationIn,
@@ -24,13 +25,6 @@ from app.modules.organizations.models import OrganizationMembership
 
 router = APIRouter()
 ngo = active_organization("RECIPIENT")
-
-
-def connection_scope(
-    principal: Principal = Depends(get_current_principal),
-    x_active_organization_id: uuid.UUID | None = Header(default=None),
-) -> uuid.UUID | None:
-    return svc.connection_scope(principal, x_active_organization_id)
 
 
 # ---------- NGO ----------

@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 
 from geoalchemy2 import Geography
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, String, Text, UniqueConstraint, func, text
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, String, Text, UniqueConstraint, func, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.types import Uuid
@@ -46,6 +46,7 @@ class Organization(UUIDPrimaryKey, Timestamps, Base):
     verification_status: Mapped[str] = mapped_column(
         String(24), nullable=False, server_default="PENDING_VERIFICATION"
     )
+    is_demo: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
     operational_status: Mapped[str] = mapped_column(String(20), nullable=False, server_default="INACTIVE")
     # Set only when an organization member edits the profile; used to derive "information provided".
     member_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

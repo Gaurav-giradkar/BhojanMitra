@@ -7,6 +7,8 @@ import { AdminOperationsPage } from '../features/allocations/AdminOperationsPage
 import { ConnectionPage } from '../features/allocations/ConnectionPage';
 import { NgoWorkspacePage } from '../features/allocations/NgoWorkspacePage';
 import { AccountPage } from '../features/auth/AccountPage';
+import { LandingPage } from '../features/landing/LandingPage';
+import { VolunteerPage } from '../features/logistics/VolunteerPage';
 import { DonationDetailPage } from '../features/donations/DonationDetailPage';
 import { DonationFormPage } from '../features/donations/DonationFormPage';
 import { DonationListPage } from '../features/donations/DonationListPage';
@@ -27,7 +29,8 @@ import { WORKSPACES } from './navigation';
 
 function Landing() {
   const { status } = useAuth();
-  return <Navigate to={status === 'signed_in' ? '/home' : '/sign-in'} replace />;
+  if (status === 'signed_in') return <Navigate to="/home" replace />;
+  return status === 'loading' ? null : <LandingPage />;
 }
 
 const guard = (el: React.ReactNode, capability?: 'donor' | 'ngo' | 'volunteer' | 'admin') => (
@@ -62,7 +65,7 @@ export function App() {
                 path="/donor/donations/:id/edit"
                 element={guard(<DonationFormPage />, 'donor')}
               />
-              {WORKSPACES.filter((w) => !['admin', 'donor', 'ngo'].includes(w.id)).map((w) => (
+              {WORKSPACES.filter((w) => !['admin', 'donor', 'ngo', 'volunteer'].includes(w.id)).map((w) => (
                 <Route
                   key={w.id}
                   path={w.path}
@@ -73,6 +76,7 @@ export function App() {
               <Route path="/admin/eligibility" element={guard(<AdminEligibilityPage />, 'admin')} />
               <Route path="/admin/matching/:id" element={guard(<AdminMatchingPage />, 'admin')} />
               <Route path="/ngo" element={guard(<NgoWorkspacePage />, 'ngo')} />
+              <Route path="/volunteer" element={guard(<VolunteerPage />)} />
               <Route path="/connections/:id" element={guard(<ConnectionPage />)} />
               <Route path="*" element={<Landing />} />
             </Route>

@@ -1,3 +1,4 @@
+import { DemoBanner } from '../features/landing/LandingPage';
 import {
   Activity,
   Bike,
@@ -298,6 +299,7 @@ export function AppShell() {
         </header>
         <main className="min-w-0 flex-1 px-4 py-6 sm:px-8 lg:px-12 lg:py-10">
           <div className="mx-auto max-w-6xl">
+            <DemoBanner />
             <StatusBanner />
             <Outlet />
           </div>

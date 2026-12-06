@@ -11,6 +11,17 @@ from app.modules.allocations.models import (
     ReceivingCapacityWindow,
 )
 from app.modules.audit.models import AuditLog
+from app.modules.logistics.models import (
+    Distribution,
+    DistributionItem,
+    HandoverOtp,
+    Incident,
+    InventoryLot,
+    InventoryMovement,
+    PickupTask,
+    ReceiptItem,
+    TaskEvent,
+)
 from app.modules.donations.models import (
     Donation,
     DonationEvent,
@@ -29,6 +40,15 @@ from app.modules.users.models import PlatformAdmin, User
 from app.modules.volunteers.models import VolunteerProfile
 
 __all__ = [
+    "Distribution",
+    "DistributionItem",
+    "HandoverOtp",
+    "Incident",
+    "InventoryLot",
+    "InventoryMovement",
+    "PickupTask",
+    "ReceiptItem",
+    "TaskEvent",
     "Allocation",
     "AllocationEvent",
     "DonorNgoConnection",

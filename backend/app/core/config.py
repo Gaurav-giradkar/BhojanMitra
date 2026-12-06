@@ -16,6 +16,7 @@ class Settings(BaseSettings):
     cors_origins: str
     # Firebase values are optional at boot; readiness reports them until set.
     offer_expiry_minutes: int = 120
+    demo_mode_enabled: bool = False
     webhook_cron_secret: str = ""
     firebase_project_id: str = ""
     # Service-account JSON content, supplied through the platform's backend secret store.

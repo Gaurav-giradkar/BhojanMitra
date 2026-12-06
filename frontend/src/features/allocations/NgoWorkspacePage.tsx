@@ -15,6 +15,7 @@ import { SwitchContext } from '../system/WorkspacePendingPage';
 import { ErrorBanner, ReasonDialog } from './actions';
 import { useAction } from './useAction';
 import { ConnectionsCard } from './ConnectionsCard';
+import { NgoLogistics } from '../logistics/NgoLogistics';
 import {
   ALLOC_LABEL,
   ALLOC_TONE,
@@ -396,6 +397,7 @@ function Workspace({ orgId, name }: { orgId: string; name: string }) {
         description={`Acting as ${name}. Offers come from administrators after eligibility and capacity checks.`}
       />
       <ConnectionsCard orgId={orgId} />
+      <NgoLogistics orgId={orgId} />
       <List
         title="Incoming offers"
         q={offers}
