@@ -43,3 +43,11 @@ Donor, NGO/Recipient, Volunteer, Admin (beneficiaries have no accounts in the MV
 - Open: platform terms acceptance step (USER_FLOWS §2 step 4) needs terms text; no way to archive test organizations.
 - 2026-12-06 (later): secure-settings save for VITE_FIREBASE_AUTH_DOMAIN never arrived (card skipped twice). Same-origin enabled via preview-only flag VITE_FIREBASE_AUTH_SAME_ORIGIN=true in git-ignored frontend/.env. Production builds lack the /__/auth proxy and the flag, so they fall back to firebaseapp.com.
 - iteration_6: popup + redirect both route via <preview>/__/auth/handler; Google accepts redirect_uri; /me 200 with token, 401 without/invalid. Awaiting user's manual Google sign-in in a normal Chrome tab.
+
+## 2026-12-06 — Donor Workspace (frontend on existing donation/eligibility APIs)
+- Routes: /donor (dashboard), /donor/donations (list, status filter, search, paging), /donor/donations/new, /donor/donations/:id, /donor/donations/:id/edit
+- Dashboard: total + per-status counts (backend summary now returns total_donations, status_counts), recent 5, no-policy banner, empty/loading/error states
+- Form: multiple items (category/qty/unit/prepared/use-by/handling notes), pickup address (prefilled from org) + window, notes, policy declarations; Save draft / Submit with Idempotency-Key + double-click guard
+- Detail: items, pickup, eligibility checks + rule reasons, reviewer notes, timeline, photos (existing Emergent object storage, draft only), cancel (reason unless draft), info-request response, re-run eligibility with declaration confirmation
+- Tests: backend 7 new (test_donor_workspace.py), all backend pass; frontend 10 new, 26 total pass
+- Blockers: Firebase config/service account absent in this environment (browser sign-in impossible, UI not verified e2e); no donation-level title field in schema; expiry job not scheduled; evaluator gaps (missing use-by passes, missing prepared_at downgrades FAIL to review) are pre-existing backend logic

@@ -46,6 +46,16 @@ export function DonationRows({ rows }: { rows: DonationRow[] }) {
                 {fmtDate(d.available_until)}
               </p>
             </div>
+            {d.next_action === 'PROVIDE_INFORMATION' && (
+              <Badge
+                tone="warning"
+                label="Response needed"
+                testId={`donation-row-action-${d.id}`}
+              />
+            )}
+            {d.next_action === 'RUN_ELIGIBILITY' && (
+              <Badge tone="pending" label="Ready to check" testId={`donation-row-action-${d.id}`} />
+            )}
             <DonationStatusBadge status={d.status} testId={`donation-row-status-${d.id}`} />
             <ChevronRight size={16} className="shrink-0 text-ink-soft" aria-hidden />
           </Link>
