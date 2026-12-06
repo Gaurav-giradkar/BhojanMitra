@@ -64,3 +64,12 @@ Donor, NGO/Recipient, Volunteer, Admin (beneficiaries have no accounts in the MV
 ## 2026-12-06 — Runtime fix
 - Root cause: pod restart; PostgreSQL was started manually (pg_ctl) and not supervisor-managed, so it stayed down -> /ready 503, /me 500. 502/404 + Vite disconnect were transient during restart.
 - Fix: /etc/supervisor/conf.d/bhojanmitra-postgres.conf runs postgres from /app/.pgdata/data (autostart/autorestart). If /etc is ever reset, rerun `bash /app/scripts/dev_postgres.sh`.
+
+## 2026-12-06 — Allocation integrity (P0–P2) + eligibility + offer lifecycle (migrations 0007, 0008)
+- Category compatibility: same category implicit; cross-category only via active rows in food_category_compatibilities (directional, policy_reference required; none seeded). Enforced in candidates and authorize (CATEGORY_INCOMPATIBLE). Allocations carry food_category_code (donation-side bucket); supply is per (category, unit), never pooled.
+- Capacity windows: org-wide scope; advisory lock per org/unit + overlap check (CAPACITY_WINDOW_OVERLAP); legacy overlaps block allocation (CAPACITY_CONFIGURATION_CONFLICT); window row lock prevents over-allocation.
+- Demand bucket: one OPEN request per org/category/unit (advisory lock + partial unique index); DUPLICATE_ACTIVE_REQUIREMENT returns existing id; POST /ngo/requests/{id}/increase (qty + reason, audited before/after/added).
+- Eligibility: missing use-by / preparation facts never pass; take rule missing_outcome or outcome.
+- Offers: WITHDRAWN (admin, reason) and EXPIRED (expires_at; default OFFER_EXPIRY_MINUTES=120, per-offer expires_in_minutes); accept after expiry -> OFFER_EXPIRED; expire job idempotent (SKIP LOCKED); cron .emergent/crons.yml every 15 min -> POST /api/v1/internal/cron/expiries (WEBHOOK_CRON_SECRET).
+- Tests: backend 85 pass (14 new in test_integrity.py); frontend 26 pass.
+- Remaining (not built): volunteer/pickup/delivery/OTP, receipt, inventory, distribution, judge demo mode, Google profile autofill, event donations, policy admin UI.
