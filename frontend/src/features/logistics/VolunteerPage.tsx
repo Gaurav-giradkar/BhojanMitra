@@ -8,6 +8,8 @@ import { useApiQuery } from '../../lib/useApi';
 import { ErrorBanner, ReasonDialog } from '../allocations/actions';
 import { useAction } from '../allocations/useAction';
 import { fmtDate, humanize } from '../donations/labels';
+import { isDemoSession } from '../landing/LandingPage';
+import { apiRequest } from '../../lib/apiClient';
 import { IncidentForm } from './IncidentForm';
 import type { Task, VolunteerProfile } from './types';
 
@@ -190,6 +192,22 @@ function OtpForm({ t, onDone }: { t: Task; onDone: () => void }) {
         onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))}
         data-testid="otp-code-input"
       />
+      {isDemoSession() && (
+        <Button
+          size="sm"
+          variant="secondary"
+          onClick={() =>
+            void apiRequest<{ code: string }>(`/demo/volunteer/tasks/${t.id}/handover-code`, {
+              method: 'POST',
+            })
+              .then((r) => setCode(r.data.code))
+              .catch(() => setCode(''))
+          }
+          data-testid="demo-show-ngo-code"
+        >
+          Demo: show the fictional NGO&apos;s code
+        </Button>
+      )}
       <ErrorBanner err={act.err} title="Handover not verified" />
       <Button
         loading={act.busy}

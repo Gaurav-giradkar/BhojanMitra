@@ -58,14 +58,14 @@ export function DemoBanner() {
       className="mb-4 flex flex-wrap items-center gap-3 rounded-lg border-2 border-dashed border-chili bg-chili/10 px-4 py-2 text-sm font-bold uppercase tracking-wider text-chili"
       data-testid="demo-banner"
     >
-      <span className="flex-1">Demo mode — fictional data</span>
+      <span className="flex-1">Demo mode — fictional data, isolated from real organizations</span>
       <button
         type="button"
         className="underline"
         onClick={() => void leave()}
         data-testid="demo-reset-button"
       >
-        Reset demo
+        Start a fresh demo
       </button>
       <button
         type="button"
@@ -84,9 +84,16 @@ export function LandingPage() {
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const start = async (role: string, to: string) => {
+    // Re-entering the same role keeps the visitor's existing fictional workspace instead of creating another.
+    const uid = isFirebaseConfigured ? getFirebaseAuth().currentUser?.uid : undefined;
+    if (uid?.startsWith(`demo-${role.toLowerCase()}-`)) {
+      navigate(to);
+      return;
+    }
     setBusy(role);
     setErr(null);
     try {
+      if (uid?.startsWith('demo-')) await signOut(getFirebaseAuth());
       const res = await apiRequest<{ custom_token: string }>('/demo/session', {
         method: 'POST',
         body: { role },
@@ -94,7 +101,11 @@ export function LandingPage() {
       await signInWithCustomToken(getFirebaseAuth(), res.data.custom_token);
       navigate(to);
     } catch (x) {
-      setErr(x instanceof ApiError ? x.message : 'Demo sign-in failed.');
+      setErr(
+        x instanceof ApiError
+          ? `${x.message} (${x.code})`
+          : 'Demo sign-in failed. Check your connection and try again.',
+      );
     } finally {
       setBusy(null);
     }
@@ -139,6 +150,12 @@ export function LandingPage() {
             isolated from real records and can never be matched with them.
           </p>
           {err && <Banner tone="danger" title={err} testId="demo-error" />}
+          {busy && (
+            <p className="text-sm font-semibold" role="status" data-testid="demo-preparing">
+              Preparing your fictional {busy.toLowerCase()} workspace — creating organizations, food
+              and offers with the real workflow…
+            </p>
+          )}
           <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
             {ROLES.map((r) => (
               <div key={r.role} className="flex flex-col rounded-xl border border-line bg-card p-5">
