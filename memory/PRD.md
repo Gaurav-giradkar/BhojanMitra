@@ -60,3 +60,7 @@ Donor, NGO/Recipient, Volunteer, Admin (beneficiaries have no accounts in the MV
 - UI: /admin (Operations), /admin/eligibility, /admin/matching/:id, /ngo, /connections/:id, connections card on donor dashboard + NGO workspace
 - Tests: backend all pass (6 new in test_allocations.py); frontend 26 pass; browser E2E verified by main agent; testing agent iteration_3 aborted (no findings)
 - Not built: offer withdrawal by admin, expiry of offers, notification deep links, pickup/delivery/OTP modules
+
+## 2026-12-06 — Runtime fix
+- Root cause: pod restart; PostgreSQL was started manually (pg_ctl) and not supervisor-managed, so it stayed down -> /ready 503, /me 500. 502/404 + Vite disconnect were transient during restart.
+- Fix: /etc/supervisor/conf.d/bhojanmitra-postgres.conf runs postgres from /app/.pgdata/data (autostart/autorestart). If /etc is ever reset, rerun `bash /app/scripts/dev_postgres.sh`.
