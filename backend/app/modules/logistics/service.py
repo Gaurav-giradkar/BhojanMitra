@@ -10,8 +10,18 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.errors import AppError
-from app.modules.allocations.models import Allocation, DonorNgoConnection
-from app.modules.allocations.service import _check_unit, _conflict, _invalid, _iso, _notify, _now, _q
+from app.modules.allocations.models import Allocation, AllocationItemReservation, DonorNgoConnection
+from app.modules.allocations.service import (
+    _check_unit,
+    _conflict,
+    _invalid,
+    _iso,
+    _notify,
+    _now,
+    _q,
+    require_verified_provenance,
+    reserved_items,
+)
 from app.modules.audit.models import record_audit
 from app.modules.auth.service import Principal
 from app.modules.donations.models import Donation, DonationItem
@@ -34,6 +44,12 @@ from app.modules.volunteers.models import VolunteerProfile
 ZERO = Decimal(0)
 OTP_TTL = timedelta(minutes=30)
 PROGRESS = {"ACCEPTED": "PICKED_UP", "PICKED_UP": "IN_TRANSIT", "IN_TRANSIT": "DELIVERED"}
+QUARANTINE_TYPES = ("FOOD_QUALITY", "SPOILAGE")
+
+
+def requires_quarantine(incident_type: str, severity: str) -> bool:
+    """Existing rule: a critical food-quality or spoilage incident on a lot quarantines it."""
+    return incident_type in QUARANTINE_TYPES and severity == "CRITICAL"
 
 
 def _ev(db: Session, t: PickupTask, kind: str, p: Principal | None, to: str | None = None, note: str | None = None,
@@ -106,7 +122,11 @@ def verify_volunteer(db: Session, admin: Principal, vid: uuid.UUID, decision: st
 
 
 def create_task_for(db: Session, a: Allocation) -> PickupTask:
-    """Called inside the acceptance transaction; unique allocation_id prevents duplicates."""
+    """Called inside the acceptance transaction; unique allocation_id prevents duplicates.
+
+    The task carries exactly the allocation's item reservations (read via the allocation), never a category bucket.
+    """
+    require_verified_provenance(a)
     t = db.scalar(select(PickupTask).where(PickupTask.allocation_id == a.id))
     if t is None:
         t = PickupTask(allocation_id=a.id, donor_organization_id=a.donor_organization_id,
@@ -119,10 +139,9 @@ def create_task_for(db: Session, a: Allocation) -> PickupTask:
     return t
 
 
-def _items(db: Session, a: Allocation) -> list[DonationItem]:
-    return list(db.scalars(select(DonationItem).where(DonationItem.donation_id == a.donation_id,
-                DonationItem.food_category_code == a.food_category_code, DonationItem.unit_code == a.unit_code)
-                .order_by(DonationItem.position)))  # fmt: skip
+def _items(db: Session, a: Allocation) -> list[tuple[AllocationItemReservation, DonationItem]]:
+    """Only the items and quantities reserved by this allocation (empty for unresolved legacy allocations)."""
+    return reserved_items(db, a.id)
 
 
 def _contact(o: Organization) -> dict[str, Any]:
@@ -146,11 +165,13 @@ def task_dict(db: Session, t: PickupTask) -> dict[str, Any]:
         "donor": _contact(db.get(Organization, t.donor_organization_id)),  # type: ignore[arg-type]
         "recipient": _contact(db.get(Organization, t.recipient_organization_id)),  # type: ignore[arg-type]
         "volunteer": {"id": str(v.id), "display_name": vu.display_name if vu else None} if v else None,
-        "items": [{"donation_item_id": str(i.id), "food_description": i.food_description, "quantity_value": _q(i.quantity_value),
-                   "declared_use_by_at": _iso(i.declared_use_by_at),
+        "provenance_status": a.provenance_status,  # type: ignore[union-attr]
+        "items": [{"donation_item_id": str(i.id), "reservation_id": str(rv.id), "food_description": i.food_description,
+                   "quantity_value": _q(rv.quantity_value), "reserved_quantity": _q(rv.quantity_value),
+                   "unit_code": i.unit_code, "declared_use_by_at": _iso(i.declared_use_by_at),
                    "receipt": {k: (_q(getattr(r, k)) if getattr(r, k) is not None else None) for k in
                                ("presented_quantity", "accepted_quantity", "rejected_quantity", "unaccounted_quantity")}
-                   if (r := receipts.get(i.id)) else None} for i in _items(db, a)],  # type: ignore[arg-type]
+                   if (r := receipts.get(i.id)) else None} for rv, i in _items(db, a)],  # type: ignore[arg-type]
         "timeline": [{"event_type": e.event_type, "to_status": e.to_status, "actor_type": e.actor_type, "note": e.note,
                       "created_at": _iso(e.created_at)} for e in db.scalars(select(TaskEvent).where(TaskEvent.task_id == t.id)
                                                                              .order_by(TaskEvent.created_at, TaskEvent.id))],
@@ -174,6 +195,12 @@ def _lock_task(db: Session, tid: uuid.UUID) -> PickupTask:
     return t
 
 
+def _verified_allocation(db: Session, t: PickupTask) -> Allocation:
+    a = db.get(Allocation, t.allocation_id)
+    require_verified_provenance(a)  # type: ignore[arg-type]
+    return a  # type: ignore[return-value]
+
+
 def assign(db: Session, admin: Principal, tid: uuid.UUID, vid: uuid.UUID, reason: str) -> dict[str, Any]:
     t = _lock_task(db, tid)
     if t.status not in ("UNASSIGNED", "ASSIGNED", "ACCEPTED"):
@@ -181,6 +208,7 @@ def assign(db: Session, admin: Principal, tid: uuid.UUID, vid: uuid.UUID, reason
     mine = {m.organization_id for m in admin.memberships if m.status == "ACTIVE"}
     if mine & {t.donor_organization_id, t.recipient_organization_id}:
         raise AppError("CONFLICT_OF_INTEREST", "Admins cannot assign tasks involving their own organization.", 403)
+    _verified_allocation(db, t)
     v = db.get(VolunteerProfile, vid)
     if v is None or v.verification_status != "ACTIVE":
         raise _conflict("VOLUNTEER_NOT_ACTIVE", "Only verified, active volunteers can be assigned.")
@@ -226,6 +254,7 @@ def progress(db: Session, p: Principal, tid: uuid.UUID, to: str, note: str | Non
     t = _volunteer_task(db, p, tid)
     if PROGRESS.get(t.status) != to:
         raise _conflict("INVALID_STATE_TRANSITION", f"Cannot move from {t.status} to {to}.")
+    _verified_allocation(db, t)
     now = _now()
     if to == "PICKED_UP":
         t.picked_up_at = now
@@ -251,6 +280,7 @@ def issue_otp(db: Session, p: Principal, org_id: uuid.UUID, tid: uuid.UUID) -> d
         raise _404("Task")
     if t.status not in ("ACCEPTED", "PICKED_UP", "IN_TRANSIT", "DELIVERED"):
         raise _conflict("INVALID_STATE_TRANSITION", "A handover code can be issued only for an active delivery.")
+    _verified_allocation(db, t)
     now = _now()
     for old in db.scalars(select(HandoverOtp).where(HandoverOtp.task_id == t.id, HandoverOtp.used_at.is_(None),
                                                     HandoverOtp.superseded_at.is_(None))):  # fmt: skip
@@ -267,6 +297,7 @@ def verify_otp(db: Session, p: Principal, tid: uuid.UUID, code: str, presented: 
     t = _volunteer_task(db, p, tid)
     if t.status != "DELIVERED":
         raise _conflict("INVALID_STATE_TRANSITION", "Mark the task delivered before verifying the handover code.")
+    a = _verified_allocation(db, t)
     otp = db.scalars(select(HandoverOtp).where(HandoverOtp.task_id == t.id, HandoverOtp.used_at.is_(None),
                      HandoverOtp.superseded_at.is_(None)).order_by(HandoverOtp.created_at.desc()).with_for_update()).first()  # fmt: skip
     now = _now()
@@ -279,18 +310,25 @@ def verify_otp(db: Session, p: Principal, tid: uuid.UUID, code: str, presented: 
         _ev(db, t, "OTP_FAILED", p, data={"attempts": otp.attempts})
         db.commit()  # persist the attempt count even though the request fails
         raise AppError("OTP_INVALID", f"Incorrect code. {otp.max_attempts - otp.attempts} attempts left.", 422)
-    a = db.get(Allocation, t.allocation_id)
-    valid = {i.id: i for i in _items(db, a)}  # type: ignore[arg-type]
-    total = ZERO
-    for row in presented:
+    reserved = {i.id: (rv, i) for rv, i in _items(db, a)}
+    rows, seen, total = [], set(), ZERO
+    for n, row in enumerate(presented):
         iid, qty = uuid.UUID(str(row["donation_item_id"])), Decimal(str(row["presented_quantity"]))
-        if iid not in valid or qty < 0:
-            raise _invalid("items", "Each item must belong to this allocation with a non-negative quantity.")
-        _check_unit(db, valid[iid].unit_code, qty, "presented_quantity")
+        if iid in seen:
+            raise _invalid(f"items.{n}.donation_item_id", "Each item may be listed only once.")
+        seen.add(iid)
+        if iid not in reserved:
+            raise _invalid(f"items.{n}.donation_item_id", "This item is not reserved by this allocation.")
+        rv, di = reserved[iid]
+        _check_unit(db, di.unit_code, qty, f"items.{n}.presented_quantity")
+        if qty > rv.quantity_value:
+            raise _invalid(f"items.{n}.presented_quantity",
+                           f"Presented {qty} exceeds the reserved {_q(rv.quantity_value)} {di.unit_code} of '{di.food_description}'.")  # fmt: skip
         total += qty
-        db.add(ReceiptItem(task_id=t.id, donation_item_id=iid, presented_quantity=qty))
-    if total > a.quantity_value:  # type: ignore[union-attr]
+        rows.append(ReceiptItem(task_id=t.id, donation_item_id=iid, reservation_id=rv.id, presented_quantity=qty))
+    if total > a.quantity_value:
         raise _invalid("items", "Presented quantity cannot exceed the allocated quantity.")
+    db.add_all(rows)
     otp.used_at = now
     _ev(db, t, "HANDOVER_VERIFIED", p, to="HANDOVER_VERIFIED", data={"presented_total": _q(total)})
     _notify(db, org_managers(db, t.recipient_organization_id), "HANDOVER_VERIFIED", "pickup_task", t.id,
@@ -305,15 +343,28 @@ def confirm_receipt(db: Session, p: Principal, org_id: uuid.UUID, tid: uuid.UUID
         raise _404("Task")
     if t.status != "HANDOVER_VERIFIED":
         raise _conflict("INVALID_STATE_TRANSITION", "Receipt can be confirmed once, after OTP handover verification.")
+    a = _verified_allocation(db, t)
     items = {r.donation_item_id: r for r in db.scalars(select(ReceiptItem).where(ReceiptItem.task_id == t.id).with_for_update())}
-    given = {uuid.UUID(str(r["donation_item_id"])): r for r in rows}
+    given: dict[uuid.UUID, dict] = {}
+    for n, row in enumerate(rows):
+        iid = uuid.UUID(str(row["donation_item_id"]))
+        if iid in given:
+            raise _invalid(f"items.{n}.donation_item_id", "Each item may be listed only once.")
+        given[iid] = row
     if set(given) != set(items):
         raise _invalid("items", "Confirm every presented item exactly once.")
+    reservations = {rv.id: (rv, di) for rv, di in _items(db, a)}
     now, discrepancy = _now(), False
     for iid, r in items.items():
         g = given[iid]
+        link = reservations.get(r.reservation_id) if r.reservation_id else None
+        if link is None or link[0].donation_item_id != iid or link[0].allocation_id != a.id:
+            raise _conflict("PROVENANCE_MISMATCH", "A presented item is not linked to this task's allocation reservation.")
+        unit = link[1].unit_code
         acc, rej, una = (Decimal(str(g.get(k) or 0)) for k in ("accepted_quantity", "rejected_quantity", "unaccounted_quantity"))
-        if min(acc, rej, una) < 0 or acc + rej + una != r.presented_quantity:
+        for k, v in (("accepted_quantity", acc), ("rejected_quantity", rej), ("unaccounted_quantity", una)):
+            _check_unit(db, unit, v, f"items.{k}", allow_zero=True)
+        if acc + rej + una != r.presented_quantity:
             raise _invalid("items", "Accepted + rejected + unaccounted must equal the presented quantity.")
         if (rej or una) and not (g.get("discrepancy_reason") or "").strip():
             raise _invalid("discrepancy_reason", "A reason is required for rejected or unaccounted quantity.")
@@ -394,11 +445,13 @@ def dispose(db: Session, p: Principal, org_id: uuid.UUID, lot_id: uuid.UUID, qty
 def dist_dict(db: Session, d: Distribution) -> dict[str, Any]:
     items = db.execute(select(DistributionItem, InventoryLot).join(InventoryLot, InventoryLot.id == DistributionItem.lot_id)
                        .where(DistributionItem.distribution_id == d.id)).all()  # fmt: skip
+    now = _now()
     return {"id": str(d.id), "title": d.title, "status": d.status, "beneficiary_count": d.beneficiary_count,
             "request_id": str(d.request_id) if d.request_id else None, "created_at": _iso(d.created_at),
             "confirmed_at": _iso(d.confirmed_at), "cancel_reason": d.cancel_reason,
             "items": [{"lot_id": str(lot.id), "food_description": lot.food_description, "unit_code": lot.unit_code,
-                       "quantity": _q(i.quantity)} for i, lot in items]}  # fmt: skip
+                       "quantity": _q(i.quantity), "lot_status": lot.status, "blocked_reason": lot_block_reason(lot, now)}
+                      for i, lot in items]}  # fmt: skip
 
 
 def create_distribution(db: Session, p: Principal, org_id: uuid.UUID, body: dict) -> dict[str, Any]:
@@ -409,8 +462,11 @@ def create_distribution(db: Session, p: Principal, org_id: uuid.UUID, body: dict
     for row in sorted(body["items"], key=lambda r: str(r["lot_id"])):  # stable lock order
         lot = _lock_lot(db, org_id, uuid.UUID(str(row["lot_id"])))
         qty = Decimal(str(row["quantity"]))
-        if lot.status != "USABLE" or (lot.expires_at is not None and lot.expires_at <= _now()):
-            raise _conflict("LOT_NOT_DISTRIBUTABLE", f"{lot.food_description} is quarantined or expired.")
+        why = lot_block_reason(lot, _now())
+        if why:
+            raise AppError("LOT_EXPIRED" if why.startswith("expired") else "LOT_NOT_DISTRIBUTABLE",
+                           f"{lot.food_description} is {why}.", 409,
+                           [{"field": f"lot:{lot.id}", "reason": f"{lot.food_description}: {why}."}])  # fmt: skip
         _check_unit(db, lot.unit_code, qty, "quantity")
         if qty <= 0 or qty > _balance(db, lot.id) - _reserved(db, lot.id):
             raise _conflict("INSUFFICIENT_STOCK", f"Not enough available {lot.food_description}.")
@@ -431,15 +487,47 @@ def _lock_dist(db: Session, org_id: uuid.UUID, did: uuid.UUID) -> Distribution:
     return d
 
 
+def _reserved_by_others(db: Session, lot_id: uuid.UUID, did: uuid.UUID) -> Decimal:
+    return db.scalar(select(func.coalesce(func.sum(DistributionItem.quantity), 0))
+                     .join(Distribution, Distribution.id == DistributionItem.distribution_id)
+                     .where(DistributionItem.lot_id == lot_id, Distribution.status == "RESERVED",
+                            Distribution.id != did)) or ZERO  # fmt: skip
+
+
+def lot_block_reason(lot: InventoryLot, now) -> str | None:  # type: ignore[no-untyped-def]
+    if lot.status == "QUARANTINED":
+        return "quarantined"
+    if lot.status != "USABLE":
+        return "not usable"
+    if lot.expires_at is not None and lot.expires_at <= now:
+        return f"expired at {_iso(lot.expires_at)}"
+    return None
+
+
 def confirm_distribution(db: Session, p: Principal, org_id: uuid.UUID, did: uuid.UUID) -> dict[str, Any]:
+    """Authoritative confirmation: every lot is locked (stable order) and rechecked for state, expiry and stock."""
     d = _lock_dist(db, org_id, did)
-    for i in db.scalars(select(DistributionItem).where(DistributionItem.distribution_id == d.id).order_by(DistributionItem.lot_id)):
+    rows = list(db.scalars(select(DistributionItem).where(DistributionItem.distribution_id == d.id)
+                           .order_by(DistributionItem.lot_id)))  # fmt: skip
+    now, problems, moves = _now(), [], []
+    for i in rows:
         lot = _lock_lot(db, org_id, i.lot_id)
-        if lot.status != "USABLE" or i.quantity > _balance(db, lot.id):
-            raise _conflict("LOT_NOT_DISTRIBUTABLE", f"{lot.food_description} is no longer distributable.")
-        db.add(InventoryMovement(lot_id=lot.id, movement_type="DISTRIBUTED", quantity_delta=-i.quantity,
-                                 source_key=f"distribution:{d.id}", actor_user_id=p.user.id))  # fmt: skip
-    d.status, d.confirmed_at = "CONFIRMED", _now()
+        why = lot_block_reason(lot, now)
+        if why is None:
+            free = _balance(db, lot.id) - _reserved_by_others(db, lot.id, d.id)
+            if i.quantity > free:
+                why = f"only {_q(max(free, ZERO))} {lot.unit_code} in stock"
+        if why:
+            problems.append({"field": f"lot:{lot.id}", "reason": f"{lot.food_description}: {why}."})
+            continue
+        moves.append(InventoryMovement(lot_id=lot.id, movement_type="DISTRIBUTED", quantity_delta=-i.quantity,
+                                       source_key=f"distribution:{d.id}", actor_user_id=p.user.id))  # fmt: skip
+    if problems:
+        code = "LOT_EXPIRED" if all("expired" in x["reason"] for x in problems) else "LOT_NOT_DISTRIBUTABLE"
+        raise AppError(code, "This distribution cannot be confirmed: some inventory is expired, quarantined or short.",
+                       409, problems)  # fmt: skip
+    db.add_all(moves)
+    d.status, d.confirmed_at = "CONFIRMED", now
     record_audit(db, action="DISTRIBUTION_CONFIRMED", entity_type="distribution", entity_id=d.id, actor_user_id=p.user.id,
                  actor_type="USER", after={"beneficiary_count": d.beneficiary_count})  # fmt: skip
     db.flush()
@@ -480,12 +568,14 @@ def report_incident(db: Session, p: Principal, org_id: uuid.UUID | None, body: d
         vol = db.scalar(select(VolunteerProfile.id).where(VolunteerProfile.user_id == p.user.id))
         if t is None or not (org_id in (t.donor_organization_id, t.recipient_organization_id) or t.volunteer_profile_id == vol):
             raise _404("Task")
+    quarantine = bool(lot_id) and requires_quarantine(body["incident_type"], body["severity"])
+    if quarantine:  # lock the lot before the incident exists so a concurrent release sees it after we commit
+        lot = db.scalars(select(InventoryLot).where(InventoryLot.id == lot_id).with_for_update()).one()
     i = Incident(incident_type=body["incident_type"], severity=body["severity"], description=body["description"],
                  organization_id=org_id, task_id=task_id, lot_id=lot_id, reported_by=p.user.id)  # fmt: skip
     db.add(i)
     db.flush()
-    if lot_id and body["incident_type"] in ("FOOD_QUALITY", "SPOILAGE") and body["severity"] == "CRITICAL":
-        lot = db.scalars(select(InventoryLot).where(InventoryLot.id == lot_id).with_for_update()).one()
+    if quarantine:
         lot.status = "QUARANTINED"
     record_audit(db, action="INCIDENT_REPORTED", entity_type="incident", entity_id=i.id, actor_user_id=p.user.id,
                  actor_type="USER", after={k: str(v) for k, v in body.items()})  # fmt: skip
@@ -502,16 +592,29 @@ def list_incidents(db: Session, org_id: uuid.UUID | None) -> list[dict[str, Any]
 
 def update_incident(db: Session, admin: Principal, iid: uuid.UUID, status: str, note: str,
                     release_lot: bool) -> dict[str, Any]:  # fmt: skip
-    i = db.scalars(select(Incident).where(Incident.id == iid).with_for_update()).first()
+    lot_id = db.scalar(select(Incident.lot_id).where(Incident.id == iid))
+    # Lock order: lot, then incident (same as report_incident) so releases and new quarantines serialize per lot.
+    lot = db.scalars(select(InventoryLot).where(InventoryLot.id == lot_id).with_for_update()).first() if lot_id else None
+    i = db.scalars(select(Incident).where(Incident.id == iid).with_for_update().execution_options(populate_existing=True)).first()
     if i is None:
         raise _404("Incident")
     if i.status == "RESOLVED":
         raise _conflict("INVALID_STATE_TRANSITION", "Resolved incidents are kept as history.")
+    if release_lot and status != "RESOLVED":
+        raise _invalid("release_lot", "A lot can only be released when resolving an incident.")
     before, i.status = i.status, status
     if status == "RESOLVED":
         i.resolution, i.resolved_by, i.resolved_at = note, admin.user.id, _now()
-        if release_lot and i.lot_id:
-            db.scalars(select(InventoryLot).where(InventoryLot.id == i.lot_id).with_for_update()).one().status = "USABLE"
+        if release_lot and lot is not None and lot.status == "QUARANTINED":
+            blockers = db.scalars(select(Incident).where(Incident.lot_id == lot.id, Incident.id != i.id,
+                                  Incident.status != "RESOLVED", Incident.incident_type.in_(QUARANTINE_TYPES),
+                                  Incident.severity == "CRITICAL").order_by(Incident.created_at)).all()  # fmt: skip
+            if blockers:
+                raise AppError("QUARANTINE_RELEASE_BLOCKED",
+                               f"The lot stays quarantined: {len(blockers)} other unresolved incident(s) still require quarantine.",
+                               409, [{"field": "incident_id", "reason": f"{b.id} ({b.incident_type}, {b.severity}, {b.status})"}
+                                     for b in blockers])  # fmt: skip
+            lot.status = "USABLE"
     record_audit(db, action="INCIDENT_UPDATED", entity_type="incident", entity_id=i.id, actor_user_id=admin.user.id,
                  actor_type="ADMIN", before={"status": before}, after={"status": status, "release_lot": release_lot},
                  reason=note)  # fmt: skip

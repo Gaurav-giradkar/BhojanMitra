@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { Button } from '../../components/ui/Button';
 import { ReasonDialog } from './actions';
 import { useAction } from './useAction';
+import { ReservedItemsLine } from './ReservedItemsLine';
 import { AdminLogistics } from '../logistics/AdminLogistics';
 import { Link, useLocation } from 'react-router-dom';
 import { Badge } from '../../components/ui/Badge';
@@ -130,6 +131,7 @@ const AllocRow = ({ a, onChange }: { a: Allocation; onChange?: () => void }) => 
         {a.donor_organization_name} · offered {fmtDate(a.created_at)}
         {a.decision_reason ? ` · “${a.decision_reason}”` : ''}
       </p>
+      <ReservedItemsLine a={a} />
     </div>
     <Badge tone={ALLOC_TONE[a.status]} label={ALLOC_LABEL[a.status]} code={a.status} />
     {a.status === 'OFFERED' && onChange && <WithdrawButton a={a} onDone={onChange} />}

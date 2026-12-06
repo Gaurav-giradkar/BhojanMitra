@@ -8,17 +8,19 @@ import { ErrorBanner, ReasonDialog } from '../allocations/actions';
 import { useAction } from '../allocations/useAction';
 import { fmtDate, humanize } from '../donations/labels';
 import type { IncidentRec, Task, VolunteerProfile } from './types';
-import { TaskTimeline } from './VolunteerPage';
+import { TaskTimeline, UnresolvedNotice } from './VolunteerPage';
 
 function AssignRow({ t, vols, reload }: { t: Task; vols: VolunteerProfile[]; reload: () => void }) {
   const [vid, setVid] = useState(vols[0]?.id ?? '');
   const [open, setOpen] = useState(false);
   const act = useAction();
-  const canAssign = ['UNASSIGNED', 'ASSIGNED', 'ACCEPTED'].includes(t.status);
+  const canAssign = t.provenance_status === 'VERIFIED' && ['UNASSIGNED', 'ASSIGNED', 'ACCEPTED'].includes(t.status);
   return (
     <li className="py-3 text-sm" data-testid={`admin-task-${t.id}`}>
       <p className="flex flex-wrap items-center gap-2 font-semibold">{t.donation_reference} · {Number(t.quantity_value)} {t.unit_code} · {t.donor.display_name} → {t.recipient.display_name}<Badge tone={t.status === 'RECEIVED' ? 'success' : 'pending'} label={humanize(t.status)} /></p>
       <p className="text-xs text-ink-soft">Volunteer: {t.volunteer?.display_name ?? '—'}</p>
+      <p className="text-xs text-ink-soft" data-testid={`admin-task-items-${t.id}`}>Reserved: {t.items.map((i) => `${i.food_description} ${Number(i.reserved_quantity)} ${i.unit_code}`).join(' · ') || '—'}</p>
+      <UnresolvedNotice t={t} />
       {canAssign && vols.length > 0 && (
         <div className="mt-2 flex flex-wrap items-end gap-2">
           <SelectField label="Volunteer" value={vid} onChange={(e) => setVid(e.target.value)} data-testid={`admin-task-volunteer-${t.id}`}>{vols.map((v) => <option key={v.id} value={v.id}>{v.display_name} · {v.service_area} · {humanize(v.vehicle_type ?? '')} · {humanize(v.availability_status)}</option>)}</SelectField>
@@ -59,7 +61,7 @@ function Incidents() {
           <Badge tone={i.status === 'RESOLVED' ? 'success' : 'warning'} label={humanize(i.status)} />
           {i.status === 'OPEN' && <Button size="sm" variant="secondary" onClick={() => setTarget({ i, status: 'INVESTIGATING', release: false })} data-testid={`incident-investigate-${i.id}`}>Investigate</Button>}
           {i.status !== 'RESOLVED' && <Button size="sm" onClick={() => setTarget({ i, status: 'RESOLVED', release: false })} data-testid={`incident-resolve-${i.id}`}>Resolve</Button>}
-          {i.status !== 'RESOLVED' && i.lot_id && <Button size="sm" variant="ghost" onClick={() => setTarget({ i, status: 'RESOLVED', release: true })} data-testid={`incident-release-${i.id}`}>Resolve & release lot</Button>}
+          {i.status !== 'RESOLVED' && i.lot_id && <Button size="sm" variant="ghost" title="Released only if no other unresolved incident still requires quarantine" onClick={() => setTarget({ i, status: 'RESOLVED', release: true })} data-testid={`incident-release-${i.id}`}>Resolve & release lot</Button>}
         </div>))}
       <ReasonDialog open={!!target} title={target ? `${humanize(target.status)}: ${humanize(target.i.incident_type)}` : ''} confirmLabel="Save" onClose={() => setTarget(null)} busy={act.busy} err={act.err} testId="incident-dialog" onConfirm={(note) => void act.run(`/admin/incidents/${target!.i.id}`, { body: { status: target!.status, note, release_lot: target!.release } }, () => { setTarget(null); q.reload(); })} />
     </Card>

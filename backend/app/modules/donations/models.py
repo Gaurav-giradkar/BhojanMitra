@@ -15,6 +15,7 @@ from sqlalchemy import (
     SmallInteger,
     String,
     Text,
+    UniqueConstraint,
     func,
     text,
 )
@@ -134,7 +135,10 @@ class DonationItem(UUIDPrimaryKey, Timestamps, Base):
     """DATABASE_SCHEMA.md §7.2."""
 
     __tablename__ = "donation_items"
-    __table_args__ = (CheckConstraint("quantity_value > 0", name="quantity_positive"),)
+    __table_args__ = (
+        CheckConstraint("quantity_value > 0", name="quantity_positive"),
+        UniqueConstraint("id", "donation_id", name="uq_donation_items_id_donation"),
+    )
     donation_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("donations.id"), nullable=False, index=True)
     position: Mapped[int] = mapped_column(SmallInteger, nullable=False, server_default="0")
     food_category_code: Mapped[str] = mapped_column(String(40), ForeignKey("food_categories.code"), nullable=False)

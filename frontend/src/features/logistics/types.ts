@@ -31,10 +31,14 @@ export interface Task {
   donor: Party;
   recipient: Party;
   volunteer: { id: string; display_name: string | null } | null;
+  provenance_status: 'VERIFIED' | 'LEGACY_UNRESOLVED';
   items: {
     donation_item_id: string;
+    reservation_id: string;
     food_description: string;
     quantity_value: string;
+    reserved_quantity: string;
+    unit_code: string;
     declared_use_by_at: string | null;
     receipt: Record<'presented_quantity' | 'accepted_quantity' | 'rejected_quantity' | 'unaccounted_quantity', string | null> | null;
   }[];
@@ -63,7 +67,14 @@ export interface DistributionRec {
   status: 'RESERVED' | 'CONFIRMED' | 'CANCELLED';
   beneficiary_count: number;
   created_at: string;
-  items: { lot_id: string; food_description: string; unit_code: string; quantity: string }[];
+  items: {
+    lot_id: string;
+    food_description: string;
+    unit_code: string;
+    quantity: string;
+    lot_status: string;
+    blocked_reason: string | null;
+  }[];
 }
 
 export interface IncidentRec {

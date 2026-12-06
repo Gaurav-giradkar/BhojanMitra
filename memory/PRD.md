@@ -82,3 +82,11 @@ Donor, NGO/Recipient, Volunteer, Admin (beneficiaries have no accounts in the MV
 - Distribution: RESERVED (reserves stock) → CONFIRMED (deducts) / CANCELLED (releases); beneficiary count
 - Incidents: report (org/volunteer), admin investigate/resolve, CRITICAL food-quality/spoilage quarantines lot, resolve can release lot
 - Landing page at / with lifecycle + demo; POST /api/v1/demo/session (DEMO_MODE_ENABLED) creates per-click Firebase custom-token user + fictional demo org (is_demo); demo/real boundary in matching and volunteer assignment; DEMO MODE banner with reset; no admin demo
+
+## M0 — Core data integrity (Prompt 1 of 5) — implemented 2026-12, NOT executed/tested (Codex verifies)
+- F-01: `allocation_item_reservations` (composite FKs enforce same donation; deferred trigger enforces sum == allocation qty), `allocations.provenance_status` (VERIFIED | LEGACY_UNRESOLVED), `receipt_items.reservation_id`. Migration 0011 (additive, conservative backfill). Admin matching UI pre-fills items by earliest use-by; admin must confirm. Tasks/OTP/receipt use only reserved items; legacy unresolved allocations blocked from accept/assign/progress/OTP/receipt.
+- F-02: confirm_distribution rechecks expiry/quarantine/stock under lot locks (LOT_EXPIRED / LOT_NOT_DISTRIBUTABLE).
+- F-03: quarantine release blocked while other unresolved CRITICAL FOOD_QUALITY/SPOILAGE incidents exist (QUARANTINE_RELEASE_BLOCKED); lot-then-incident lock order.
+- F-06: `_check_unit` enforces unit decimal_places (trailing zeros ignored, never rounds), positivity; applied to allocation items, OTP, receipt.
+- Tests added (not run): app/tests/test_f01_item_provenance.py, test_f02_distribution_expiry.py, test_f03_quarantine_release.py, test_f06_unit_precision.py, helper m0_flow.py
+- Next: Prompt 2 (F-04, F-05, F-07 ...) after Codex audit.

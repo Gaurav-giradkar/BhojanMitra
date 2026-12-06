@@ -46,6 +46,29 @@ export interface Candidate extends NgoRequest {
   donation_category_code: string;
 }
 
+export interface ItemAvailability {
+  donation_item_id: string;
+  position: number;
+  food_category_code: string;
+  food_description: string;
+  unit_code: string;
+  quantity_value: string;
+  reserved_quantity: string;
+  available_quantity: string;
+  declared_use_by_at: string | null;
+}
+
+export interface ReservedItem {
+  donation_item_id: string;
+  food_category_code: string;
+  food_description: string;
+  unit_code: string;
+  quantity_value: string;
+  declared_use_by_at: string | null;
+}
+
+export type ProvenanceStatus = 'VERIFIED' | 'LEGACY_UNRESOLVED';
+
 export interface Allocation {
   id: string;
   status: 'OFFERED' | 'ACCEPTED' | 'REJECTED' | 'WITHDRAWN' | 'EXPIRED';
@@ -78,6 +101,9 @@ export interface Allocation {
   created_at: string;
   connection_id: string | null;
   coordination_status: CoordinationStatus | null;
+  provenance_status: ProvenanceStatus;
+  reservation_active: boolean;
+  reserved_items: ReservedItem[];
   events: { event_type: string; actor_type: string; reason: string | null; created_at: string }[];
 }
 
@@ -108,6 +134,8 @@ export interface MatchableDonation {
   pickup_city: string | null;
   eligibility_result: string | null;
   review_status: string | null;
+  items: ItemAvailability[];
+  legacy_unresolved_by_category: { food_category_code: string; unit_code: string; quantity: string }[];
 }
 
 export interface Overview {

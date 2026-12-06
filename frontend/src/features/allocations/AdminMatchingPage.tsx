@@ -9,14 +9,18 @@ import { newIdempotencyKey, useApiQuery } from '../../lib/useApi';
 import { fmtDate, qtyText } from '../donations/labels';
 import { ErrorBanner } from './actions';
 import { useAction } from './useAction';
-import type { Candidate, MatchableDonation } from './types';
+import { bucketItems, fromMilli, ItemReservationPicker, suggest, toMilli } from './ItemReservationPicker';
+import type { Candidate, ItemAvailability, MatchableDonation } from './types';
 
 const n = (v: string) => Number(v).toString();
 
-function OfferForm({ c, donationId }: { c: Candidate; donationId: string }) {
+function OfferForm({ c, donationId, items }: { c: Candidate; donationId: string; items: ItemAvailability[] }) {
   const navigate = useNavigate();
+  const pool = bucketItems(items, c.donation_category_code, c.unit_code);
   const [win, setWin] = useState(c.capacity_windows[0]?.id ?? '');
   const [qty, setQty] = useState(n(c.max_offer_quantity));
+  const [picked, setPicked] = useState(() => suggest(pool, n(c.max_offer_quantity)));
+  const [confirmed, setConfirmed] = useState(false);
   const [reason, setReason] = useState('');
   const [key] = useState(newIdempotencyKey);
   const act = useAction();
@@ -26,11 +30,15 @@ function OfferForm({ c, donationId }: { c: Candidate; donationId: string }) {
         No receiving-capacity window fits this pickup time and unit — cannot be offered.
       </p>
     );
+  const chosen = Object.entries(picked).filter(([, v]) => v.trim() && Number(v) > 0);
+  const total = fromMilli(chosen.reduce((s, [, v]) => s + toMilli(v), 0));
   const body = {
     donation_id: donationId,
     request_id: c.id,
     capacity_window_id: win,
-    quantity_value: qty.trim(),
+    quantity_value: total,
+    donation_category_code: c.donation_category_code,
+    items: chosen.map(([id, v]) => ({ donation_item_id: id, quantity_value: v.trim() })),
     reason: reason.trim(),
   };
   return (
@@ -52,12 +60,38 @@ function OfferForm({ c, donationId }: { c: Candidate; donationId: string }) {
         ))}
       </SelectField>
       <TextField
-        label={`Quantity (max ${n(c.max_offer_quantity)})`}
+        label={`Suggest for quantity (max ${n(c.max_offer_quantity)})`}
         inputMode="decimal"
         value={qty}
-        onChange={(e) => setQty(e.target.value)}
+        onChange={(e) => {
+          setQty(e.target.value);
+          setPicked(suggest(pool, e.target.value));
+          setConfirmed(false);
+        }}
         data-testid={`candidate-qty-${c.id}`}
       />
+      <ItemReservationPicker
+        items={pool}
+        qty={picked}
+        onChange={(next) => {
+          setPicked(next);
+          setConfirmed(false);
+        }}
+        testPrefix={`candidate-${c.id}`}
+      />
+      <label className="flex items-center gap-2 text-sm sm:col-span-2">
+        <input
+          type="checkbox"
+          checked={confirmed}
+          onChange={(e) => setConfirmed(e.target.checked)}
+          data-testid={`candidate-confirm-items-${c.id}`}
+        />
+        I confirm these exact items, totalling{' '}
+        <b data-testid={`candidate-items-total-${c.id}`}>
+          {total} {c.unit_code}
+        </b>
+        , are reserved for this offer.
+      </label>
       <TextAreaField
         label="Reason for this match (recorded)"
         required
@@ -71,7 +105,7 @@ function OfferForm({ c, donationId }: { c: Candidate; donationId: string }) {
         <ErrorBanner err={act.err} title="Offer not authorized" />
         <Button
           loading={act.busy}
-          disabled={!reason.trim() || !qty.trim()}
+          disabled={!reason.trim() || !chosen.length || !confirmed}
           onClick={() =>
             void act.run('/admin/allocations', { body, idempotencyKey: key }, () =>
               navigate('/admin', { state: { notice: 'offered' } }),
@@ -112,6 +146,15 @@ export function AdminMatchingPage() {
               Total {qtyText(d.quantities)} · still unallocated {qtyText(d.remaining)} · pickup{' '}
               {fmtDate(d.available_from)} – {fmtDate(d.available_until)}
             </p>
+            {d.legacy_unresolved_by_category.length > 0 && (
+              <p className="mt-2 text-sm text-chili" data-testid="matching-legacy-hold">
+                Historical offers without verified items still hold{' '}
+                {d.legacy_unresolved_by_category
+                  .map((x) => `${n(x.quantity)} ${x.unit_code} ${x.food_category_code}`)
+                  .join(', ')}{' '}
+                of this donation; that quantity cannot be reserved.
+              </p>
+            )}
           </Card>
           {q.data!.candidates.length === 0 && (
             <EmptyState title="No compatible NGO requests" testId="matching-empty">
@@ -144,7 +187,7 @@ export function AdminMatchingPage() {
                   <Badge tone="warning" label="Configured cross-category pair" />
                 )}
               </p>
-              {pick === c.id && <OfferForm c={c} donationId={d.id} />}
+              {pick === c.id && <OfferForm c={c} donationId={d.id} items={d.items} />}
             </Card>
           ))}
           <Banner tone="info" title="Checks enforced by the server">

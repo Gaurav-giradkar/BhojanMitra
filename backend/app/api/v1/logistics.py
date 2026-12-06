@@ -56,7 +56,7 @@ class ProgressIn(BaseModel):
 
 class PresentedIn(BaseModel):
     donation_item_id: uuid.UUID
-    presented_quantity: Decimal = Field(ge=0, max_digits=14, decimal_places=3)
+    presented_quantity: Decimal = Field(gt=0, max_digits=14, decimal_places=3)
 
 
 class OtpIn(BaseModel):

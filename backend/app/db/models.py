@@ -5,6 +5,7 @@ from app.db.idempotency import IdempotencyRecord
 from app.modules.allocations.models import (
     Allocation,
     AllocationEvent,
+    AllocationItemReservation,
     DonorNgoConnection,
     FoodCategoryCompatibility,
     NgoFoodRequest,
@@ -51,6 +52,7 @@ __all__ = [
     "TaskEvent",
     "Allocation",
     "AllocationEvent",
+    "AllocationItemReservation",
     "DonorNgoConnection",
     "FoodCategoryCompatibility",
     "NgoFoodRequest",

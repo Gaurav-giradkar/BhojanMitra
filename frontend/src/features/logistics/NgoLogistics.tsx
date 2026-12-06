@@ -10,7 +10,7 @@ import { toErr, useAction } from '../allocations/useAction';
 import { fmtDate, humanize } from '../donations/labels';
 import { IncidentForm } from './IncidentForm';
 import type { DistributionRec, Lot, Task } from './types';
-import { TaskTimeline } from './VolunteerPage';
+import { TaskTimeline, UnresolvedNotice } from './VolunteerPage';
 
 const n = (v: string | null) => (v == null ? '—' : Number(v).toString());
 
@@ -35,15 +35,16 @@ function OtpButton({ t, orgId }: { t: Task; orgId: string }) {
 }
 
 function ReceiptForm({ t, orgId, onDone }: { t: Task; orgId: string; onDone: () => void }) {
-  const [rows, setRows] = useState(Object.fromEntries(t.items.map((i) => [i.donation_item_id, { accepted: n(i.receipt?.presented_quantity ?? '0'), rejected: '0', unaccounted: '0', reason: '' }])));
+  const presented = t.items.filter((i) => i.receipt);
+  const [rows, setRows] = useState(Object.fromEntries(presented.map((i) => [i.donation_item_id, { accepted: n(i.receipt?.presented_quantity ?? '0'), rejected: '0', unaccounted: '0', reason: '' }])));
   const act = useAction();
-  const items = t.items.map((i) => { const r = rows[i.donation_item_id]!; return { donation_item_id: i.donation_item_id, accepted_quantity: r.accepted || '0', rejected_quantity: r.rejected || '0', unaccounted_quantity: r.unaccounted || '0', discrepancy_reason: r.reason || null }; });
+  const items = presented.map((i) => { const r = rows[i.donation_item_id]!; return { donation_item_id: i.donation_item_id, accepted_quantity: r.accepted || '0', rejected_quantity: r.rejected || '0', unaccounted_quantity: r.unaccounted || '0', discrepancy_reason: r.reason || null }; });
   return (
     <div className="mt-3 space-y-3 rounded-lg border border-line p-3" data-testid={`receipt-form-${t.id}`}>
       <p className="text-sm font-semibold">Confirm what you received. Accepted + rejected + unaccounted must equal the presented quantity. Only accepted food enters inventory.</p>
-      {t.items.map((i) => { const r = rows[i.donation_item_id]!; const up = (k: string) => (e: { target: { value: string } }) => setRows({ ...rows, [i.donation_item_id]: { ...r, [k]: e.target.value } }); return (
+      {presented.map((i) => { const r = rows[i.donation_item_id]!; const up = (k: string) => (e: { target: { value: string } }) => setRows({ ...rows, [i.donation_item_id]: { ...r, [k]: e.target.value } }); return (
         <div key={i.donation_item_id} className="grid gap-2 sm:grid-cols-4">
-          <p className="text-sm sm:col-span-4">{i.food_description}: presented {n(i.receipt?.presented_quantity ?? null)} {t.unit_code}</p>
+          <p className="text-sm sm:col-span-4">{i.food_description}: presented {n(i.receipt?.presented_quantity ?? null)} {i.unit_code}</p>
           <TextField label="Accepted" value={r.accepted} onChange={up('accepted')} data-testid={`receipt-accepted-${i.donation_item_id}`} />
           <TextField label="Rejected" value={r.rejected} onChange={up('rejected')} data-testid={`receipt-rejected-${i.donation_item_id}`} />
           <TextField label="Unaccounted" value={r.unaccounted} onChange={up('unaccounted')} data-testid={`receipt-unaccounted-${i.donation_item_id}`} />
@@ -63,8 +64,10 @@ function Deliveries({ orgId, tasks, reload }: { orgId: string; tasks: Task[]; re
         <div key={t.id} className="border-b border-line/60 py-3 last:border-0" data-testid={`ngo-task-${t.id}`}>
           <p className="flex flex-wrap items-center gap-2 text-sm font-semibold">{t.donation_reference} · {n(t.quantity_value)} {t.unit_code} from {t.donor.display_name}<Badge tone={t.status === 'RECEIVED' ? 'success' : 'pending'} label={humanize(t.status)} testId={`ngo-task-status-${t.id}`} /></p>
           <p className="text-xs text-ink-soft">Volunteer: {t.volunteer?.display_name ?? 'not assigned yet'}</p>
-          {['ACCEPTED', 'PICKED_UP', 'IN_TRANSIT', 'DELIVERED'].includes(t.status) && <OtpButton t={t} orgId={orgId} />}
-          {t.status === 'HANDOVER_VERIFIED' && <ReceiptForm t={t} orgId={orgId} onDone={reload} />}
+          <p className="text-xs text-ink-soft" data-testid={`ngo-task-items-${t.id}`}>Reserved: {t.items.map((i) => `${i.food_description} ${n(i.reserved_quantity)} ${i.unit_code}`).join(' · ') || '—'}</p>
+          <UnresolvedNotice t={t} />
+          {t.provenance_status === 'VERIFIED' && ['ACCEPTED', 'PICKED_UP', 'IN_TRANSIT', 'DELIVERED'].includes(t.status) && <OtpButton t={t} orgId={orgId} />}
+          {t.provenance_status === 'VERIFIED' && t.status === 'HANDOVER_VERIFIED' && <ReceiptForm t={t} orgId={orgId} onDone={reload} />}
           <TaskTimeline t={t} />
         </div>))}
     </Card>
@@ -115,7 +118,8 @@ function Distributions({ orgId, lots, reload }: { orgId: string; lots: Lot[]; re
         <li key={d.id} className="flex flex-wrap items-center gap-2 py-2" data-testid={`dist-${d.id}`}>
           <span className="flex-1"><b>{d.title}</b> · {d.beneficiary_count} beneficiaries · {d.items.map((i) => `${i.food_description} ${n(i.quantity)} ${i.unit_code}`).join(', ')} · {fmtDate(d.created_at)}</span>
           <Badge tone={d.status === 'CONFIRMED' ? 'success' : d.status === 'RESERVED' ? 'pending' : 'neutral'} label={humanize(d.status)} />
-          {d.status === 'RESERVED' && <><Button size="sm" onClick={() => void act.run(`/ngo/distributions/${d.id}/confirm`, { activeOrganizationId: orgId }, refresh)} data-testid={`dist-confirm-${d.id}`}>Confirm distributed</Button><Button size="sm" variant="ghost" onClick={() => void act.run(`/ngo/distributions/${d.id}/cancel`, { body: { reason: 'Cancelled by NGO' }, activeOrganizationId: orgId }, refresh)} data-testid={`dist-cancel-${d.id}`}>Cancel</Button></>}
+          {d.status === 'RESERVED' && d.items.some((i) => i.blocked_reason) && <Badge tone="danger" label={`Blocked: ${d.items.filter((i) => i.blocked_reason).map((i) => `${i.food_description} ${i.blocked_reason}`).join(', ')}`} testId={`dist-blocked-${d.id}`} />}
+          {d.status === 'RESERVED' && <><Button size="sm" disabled={d.items.some((i) => i.blocked_reason)} onClick={() => void act.run(`/ngo/distributions/${d.id}/confirm`, { activeOrganizationId: orgId }, refresh)} data-testid={`dist-confirm-${d.id}`}>Confirm distributed</Button><Button size="sm" variant="ghost" onClick={() => void act.run(`/ngo/distributions/${d.id}/cancel`, { body: { reason: 'Cancelled by NGO' }, activeOrganizationId: orgId }, refresh)} data-testid={`dist-cancel-${d.id}`}>Cancel</Button></>}
         </li>))}</ul>
     </Card>
   );

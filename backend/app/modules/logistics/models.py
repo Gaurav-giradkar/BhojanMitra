@@ -83,6 +83,10 @@ class ReceiptItem(UUIDPrimaryKey, Base):
     )
     task_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("pickup_tasks.id"), nullable=False)
     donation_item_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("donation_items.id"), nullable=False)
+    # Exact allocation reservation this receipt row was presented against (NULL only for pre-provenance rows).
+    reservation_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("allocation_item_reservations.id"), index=True
+    )
     presented_quantity: Mapped[Decimal] = mapped_column(_QTY, nullable=False)
     accepted_quantity: Mapped[Decimal | None] = mapped_column(_QTY)
     rejected_quantity: Mapped[Decimal | None] = mapped_column(_QTY)

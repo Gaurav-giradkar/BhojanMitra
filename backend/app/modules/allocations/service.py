@@ -16,6 +16,7 @@ from app.modules.allocations.models import (
     RESERVING,
     Allocation,
     AllocationEvent,
+    AllocationItemReservation,
     DonorNgoConnection,
     FoodCategoryCompatibility,
     NgoFoodRequest,
@@ -25,7 +26,7 @@ from app.modules.allocations.schemas import AllocationIn, RequestIn, WindowIn
 from app.modules.audit.models import record_audit
 from app.modules.auth.service import Principal
 from app.modules.donations import service as donations
-from app.modules.donations.models import Donation, FoodCategory, MeasurementUnit
+from app.modules.donations.models import Donation, DonationItem, FoodCategory, MeasurementUnit
 from app.modules.notifications.models import Notification, active_admins, org_managers
 from app.modules.organizations.models import Organization
 
@@ -69,12 +70,24 @@ def _notify(db: Session, users: set[uuid.UUID], kind: str, rtype: str, rid: uuid
                             resource_type=rtype, resource_id=rid))  # fmt: skip
 
 
-def _check_unit(db: Session, code: str, qty: Decimal, field: str) -> MeasurementUnit:
+def decimal_places_of(qty: Decimal) -> int:
+    """Significant fractional digits (trailing zeros ignored); never rounds."""
+    exp = qty.normalize().as_tuple().exponent
+    return max(0, -exp)  # type: ignore[operator]
+
+
+def _check_unit(db: Session, code: str, qty: Decimal, field: str, *, allow_zero: bool = False) -> MeasurementUnit:
+    """Validates a quantity against the unit's configured decimal_places without rounding or truncating."""
     unit = db.get(MeasurementUnit, code)
     if unit is None or not unit.is_active:
         raise _invalid("unit_code", "Unknown or inactive measurement unit.")
-    if -qty.as_tuple().exponent > unit.decimal_places:  # type: ignore[operator]
-        raise _invalid(field, f"{unit.display_name} allows {unit.decimal_places} decimal places.")
+    if not isinstance(qty, Decimal) or not qty.is_finite():
+        raise _invalid(field, "Quantity must be a finite decimal number.")
+    if qty < 0 or (qty == 0 and not allow_zero):
+        raise _invalid(field, "Quantity must be greater than zero." if not allow_zero else "Quantity cannot be negative.")
+    if decimal_places_of(qty) > unit.decimal_places:
+        whole = "whole numbers only" if unit.decimal_places == 0 else f"at most {unit.decimal_places} decimal places"
+        raise _invalid(field, f"{unit.display_name} ({unit.code}) allows {whole}; {qty} is not accepted and is never rounded.")
     return unit
 
 
@@ -84,6 +97,54 @@ def _sum(db: Session, col, *where) -> Decimal:  # type: ignore[no-untyped-def]
 
 def _reserved(db: Session, col, value) -> Decimal:  # type: ignore[no-untyped-def]
     return _sum(db, col == value, Allocation.status.in_(RESERVING))
+
+
+# ---------- item-level reservations ----------
+
+
+def item_reserved(db: Session, item_ids: list[uuid.UUID]) -> dict[uuid.UUID, Decimal]:
+    """Active (OFFERED/ACCEPTED) reserved quantity per donation item; released allocations never count."""
+    if not item_ids:
+        return {}
+    rows = db.execute(select(AllocationItemReservation.donation_item_id, func.sum(AllocationItemReservation.quantity_value))
+                      .join(Allocation, Allocation.id == AllocationItemReservation.allocation_id)
+                      .where(AllocationItemReservation.donation_item_id.in_(item_ids), Allocation.status.in_(RESERVING))
+                      .group_by(AllocationItemReservation.donation_item_id)).all()  # fmt: skip
+    return {iid: qty for iid, qty in rows}
+
+
+def legacy_held(db: Session, d: Donation) -> dict[tuple[str, str], Decimal]:
+    """Active legacy allocations without proven items: they still hold supply at bucket level."""
+    rows = db.execute(select(Allocation.food_category_code, Allocation.unit_code, func.sum(Allocation.quantity_value))
+                      .where(Allocation.donation_id == d.id, Allocation.status.in_(RESERVING),
+                             Allocation.provenance_status == "LEGACY_UNRESOLVED")
+                      .group_by(Allocation.food_category_code, Allocation.unit_code)).all()  # fmt: skip
+    return {(c, u): q for c, u, q in rows}
+
+
+def item_availability(db: Session, d: Donation) -> list[dict[str, Any]]:
+    """Per item: original quantity minus active verified reservations."""
+    reserved = item_reserved(db, [it.id for it in d.items])
+    return [{"donation_item_id": str(it.id), "position": it.position, "food_category_code": it.food_category_code,
+             "food_description": it.food_description, "unit_code": it.unit_code,
+             "quantity_value": _q(it.quantity_value), "reserved_quantity": _q(reserved.get(it.id, ZERO)),
+             "available_quantity": _q(max(it.quantity_value - reserved.get(it.id, ZERO), ZERO)),
+             "declared_use_by_at": _iso(it.declared_use_by_at)} for it in d.items]  # fmt: skip
+
+
+def reserved_items(db: Session, allocation_id: uuid.UUID) -> list[tuple[AllocationItemReservation, DonationItem]]:
+    rows = db.execute(select(AllocationItemReservation, DonationItem)
+                      .join(DonationItem, DonationItem.id == AllocationItemReservation.donation_item_id)
+                      .where(AllocationItemReservation.allocation_id == allocation_id)
+                      .order_by(DonationItem.position, DonationItem.id)).all()  # fmt: skip
+    return [(r, i) for r, i in rows]
+
+
+def require_verified_provenance(a: Allocation) -> None:
+    if a.provenance_status != "VERIFIED":
+        raise _conflict("PROVENANCE_UNRESOLVED",
+                        "This historical allocation has no verified item-level reservation; it cannot enter pickup, "
+                        "handover or receipt processing until an administrator resolves it.")  # fmt: skip
 
 
 # ---------- NGO requests and capacity ----------
@@ -292,6 +353,9 @@ def _donation_brief(db: Session, d: Donation, org: Organization | None) -> dict[
         "remaining": [{"unit_code": u, "quantity": _q(q)} for u, q in sorted(donation_remaining(db, d).items()) if q > 0],
         "remaining_by_category": [{"food_category_code": c, "unit_code": u, "quantity": _q(q)}
                                   for (c, u), q in sorted(bucket_remaining(db, d).items()) if q > 0],
+        "items": item_availability(db, d),
+        "legacy_unresolved_by_category": [{"food_category_code": c, "unit_code": u, "quantity": _q(q)}
+                                          for (c, u), q in sorted(legacy_held(db, d).items()) if q > 0],
     }  # fmt: skip
 
 
@@ -375,6 +439,55 @@ def _pick_bucket(db: Session, d: Donation, r: NgoFoodRequest, chosen: str | None
     return options.pop()
 
 
+def _selected_items(db: Session, d: Donation, r: NgoFoodRequest, body: AllocationIn) -> list[tuple[DonationItem, Decimal]] | None:
+    """Validates client-chosen items (ownership, unit, duplicates) under row locks; never trusts them blindly."""
+    if body.items is None:
+        return None
+    ids = [x.donation_item_id for x in body.items]
+    if len(set(ids)) != len(ids):
+        raise _invalid("items", "Each donation item may be selected only once.")
+    found = {it.id: it for it in db.scalars(select(DonationItem).where(DonationItem.id.in_(ids))
+                                            .order_by(DonationItem.id).with_for_update())}  # fmt: skip
+    out = []
+    for n, x in enumerate(body.items):
+        it = found.get(x.donation_item_id)
+        if it is None or it.donation_id != d.id:
+            raise _invalid(f"items.{n}.donation_item_id", "This item does not belong to the selected donation.")
+        if it.unit_code != r.unit_code:
+            raise _invalid(f"items.{n}.donation_item_id", f"Item unit {it.unit_code} does not match the request unit {r.unit_code}.")
+        out.append((it, x.quantity_value))
+    if len({it.food_category_code for it, _ in out}) > 1:
+        raise _invalid("items", "All selected items must share one food category.")
+    return out
+
+
+def _default_items(db: Session, d: Donation, cat: str, unit: str, qty: Decimal) -> list[tuple[DonationItem, Decimal]]:
+    """Only an unambiguous single-item bucket may be reserved without an explicit selection."""
+    bucket = [it for it in d.items if it.food_category_code == cat and it.unit_code == unit]
+    if len(bucket) != 1:
+        raise _invalid("items", "This donation has several items in that category and unit; "
+                                "choose the exact items and quantities to reserve.")  # fmt: skip
+    db.scalars(select(DonationItem).where(DonationItem.id == bucket[0].id).with_for_update()).one()
+    return [(bucket[0], qty)]
+
+
+def _check_item_reservations(db: Session, sel: list[tuple[DonationItem, Decimal]], cat: str, qty: Decimal) -> None:
+    total = ZERO
+    for n, (it, q) in enumerate(sel):
+        if it.food_category_code != cat:
+            raise _invalid(f"items.{n}.donation_item_id", f"Item category {it.food_category_code} does not match {cat}.")
+        _check_unit(db, it.unit_code, q, f"items.{n}.quantity_value")
+        total += q
+    if total != qty:
+        raise _invalid("items", f"Item quantities total {_q(total)} but the allocation quantity is {_q(qty)}; they must match exactly.")
+    reserved = item_reserved(db, [it.id for it, _ in sel])
+    for it, q in sel:
+        free = it.quantity_value - reserved.get(it.id, ZERO)
+        if q > free:
+            raise _conflict("ITEM_SUPPLY_EXCEEDED",
+                            f"Only {_q(max(free, ZERO))} {it.unit_code} of '{it.food_description}' is still unreserved.")  # fmt: skip
+
+
 def authorize(db: Session, admin: Principal, body: AllocationIn) -> dict[str, Any]:
     d = donations._get(db, body.donation_id, None, lock=True)
     r = db.scalars(select(NgoFoodRequest).where(NgoFoodRequest.id == body.request_id).with_for_update()).first()
@@ -397,10 +510,15 @@ def authorize(db: Session, admin: Principal, body: AllocationIn) -> dict[str, An
         raise _conflict("REQUEST_NOT_OPEN", "The NGO request is not open or the NGO is not verified and active.")
     if r.required_by < d.available_from:
         raise _conflict("REQUEST_DATE_MISMATCH", "The NGO needs the food before the donation becomes available.")
-    cat = _pick_bucket(db, d, r, body.donation_category_code)
+    selected = _selected_items(db, d, r, body)
+    hint = body.donation_category_code or (selected[0][0].food_category_code if selected else None)
+    cat = _pick_bucket(db, d, r, hint)
     _check_unit(db, r.unit_code, qty, "quantity_value")
     if qty > bucket_remaining(db, d).get((cat, r.unit_code), ZERO):
         raise _conflict("SUPPLY_EXCEEDED", "The quantity exceeds what is left of this donation in that category and unit.")
+    if selected is None:
+        selected = _default_items(db, d, cat, r.unit_code, qty)
+    _check_item_reservations(db, selected, cat, qty)
     if qty > r.quantity_value - _reserved(db, Allocation.request_id, r.id):
         raise _conflict("DEMAND_EXCEEDED", "The quantity exceeds the NGO's remaining requirement.")
     if (w.organization_id != r.recipient_organization_id or w.status != "ACTIVE" or w.unit_code != r.unit_code
@@ -420,11 +538,15 @@ def authorize(db: Session, admin: Principal, body: AllocationIn) -> dict[str, An
     a = Allocation(donation_id=d.id, request_id=r.id, capacity_window_id=w.id, donor_organization_id=d.donor_organization_id,
                    recipient_organization_id=r.recipient_organization_id, food_category_code=cat, unit_code=r.unit_code,
                    quantity_value=qty, authorized_by=admin.user.id, authorization_reason=body.reason,
-                   expires_at=expires)  # fmt: skip
+                   expires_at=expires, provenance_status="VERIFIED")  # fmt: skip
     db.add(a)
     db.flush()
+    for it, q in selected:
+        db.add(AllocationItemReservation(allocation_id=a.id, donation_id=d.id, donation_item_id=it.id, quantity_value=q))
+    db.flush()
     _log(db, a, "OFFERED", admin, body.reason,
-         {"quantity": _q(qty), "unit_code": a.unit_code, "food_category_code": cat}, admin=True)  # fmt: skip
+         {"quantity": _q(qty), "unit_code": a.unit_code, "food_category_code": cat,
+          "items": [{"donation_item_id": str(it.id), "quantity": _q(q)} for it, q in selected]}, admin=True)  # fmt: skip
     _sync_donation(db, d, admin, "ALLOCATION_OFFERED", True, {"allocation_id": str(a.id), "quantity": _q(qty)})
     _notify(db, org_managers(db, a.recipient_organization_id), "ALLOCATION_OFFERED", "allocation", a.id,
             f"New food offer: {d.reference}", f"{_q(qty)} {a.unit_code} offered for your request.")  # fmt: skip
@@ -449,6 +571,7 @@ def accept(db: Session, p: Principal, org_id: uuid.UUID, aid: uuid.UUID, reason:
     a = _own_offer(db, org_id, aid)
     if a.expires_at is not None and a.expires_at <= _now():
         raise _conflict("OFFER_EXPIRED", "This offer has expired and can no longer be accepted.")
+    require_verified_provenance(a)
     d = donations._get(db, a.donation_id, None, lock=True)
     if d.status not in ("PARTIALLY_ALLOCATED", "ALLOCATED") or d.available_until <= _now():
         raise _conflict("OFFER_STALE", "The donation is no longer available; this offer cannot be accepted.")
@@ -538,11 +661,12 @@ def allocation_dict(db: Session, a: Allocation, *, recipient_view: bool = False)
     conn = db.scalar(select(DonorNgoConnection).where(DonorNgoConnection.allocation_id == a.id))
     events = db.scalars(select(AllocationEvent).where(AllocationEvent.allocation_id == a.id)
                         .order_by(AllocationEvent.created_at, AllocationEvent.id)).all()  # fmt: skip
+    reserved = reserved_items(db, a.id)
     return {
         "id": str(a.id), "status": a.status, "quantity_value": _q(a.quantity_value), "unit_code": a.unit_code,
         "donation": {"id": str(d.id), "reference": d.reference, "status": d.status,  # type: ignore[union-attr]
                      "food_description": d.items[0].food_description if d.items else None,  # type: ignore[union-attr]
-                     "items": [{"food_category_code": i.food_category_code, "food_description": i.food_description,
+                     "items": [{"id": str(i.id), "food_category_code": i.food_category_code, "food_description": i.food_description,
                                 "quantity_value": _q(i.quantity_value), "unit_code": i.unit_code,
                                 "declared_use_by_at": _iso(i.declared_use_by_at)} for i in d.items],  # type: ignore[union-attr]
                      "available_from": _iso(d.available_from), "available_until": _iso(d.available_until),  # type: ignore[union-attr]
@@ -557,6 +681,11 @@ def allocation_dict(db: Session, a: Allocation, *, recipient_view: bool = False)
         "expires_at": _iso(a.expires_at), "food_category_code": a.food_category_code,
         "connection_id": str(conn.id) if conn else None,
         "coordination_status": conn.coordination_status if conn else None,
+        "provenance_status": a.provenance_status, "reservation_active": a.status in RESERVING,
+        "reserved_items": [{"donation_item_id": str(i.id), "food_category_code": i.food_category_code,
+                            "food_description": i.food_description, "unit_code": i.unit_code,
+                            "quantity_value": _q(rv.quantity_value), "declared_use_by_at": _iso(i.declared_use_by_at)}
+                           for rv, i in reserved],
         "events": [{"event_type": e.event_type, "actor_type": e.actor_type, "reason": e.reason,
                     "created_at": _iso(e.created_at)} for e in events],
     }  # fmt: skip

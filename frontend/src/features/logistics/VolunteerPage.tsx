@@ -14,6 +14,11 @@ import type { Task, VolunteerProfile } from './types';
 const NEXT: Record<string, 'PICKED_UP' | 'IN_TRANSIT' | 'DELIVERED' | undefined> = { ACCEPTED: 'PICKED_UP', PICKED_UP: 'IN_TRANSIT', IN_TRANSIT: 'DELIVERED' };
 const n = (v: string) => Number(v).toString();
 
+export function UnresolvedNotice({ t }: { t: Task }) {
+  if (t.provenance_status !== 'LEGACY_UNRESOLVED') return null;
+  return <Banner tone="danger" title="Item provenance unresolved" testId={`task-provenance-unresolved-${t.id}`}>This historical task has no verified item-level reservation, so pickup, handover and receipt are blocked until an administrator resolves it.</Banner>;
+}
+
 export function TaskTimeline({ t }: { t: Task }) {
   return (
     <ol className="mt-2 space-y-1 border-l-2 border-line pl-3 text-xs text-ink-soft" data-testid={`task-timeline-${t.id}`}>
@@ -55,14 +60,14 @@ function OtpForm({ t, onDone }: { t: Task; onDone: () => void }) {
   const [code, setCode] = useState('');
   const [qty, setQty] = useState<Record<string, string>>(Object.fromEntries(t.items.map((i) => [i.donation_item_id, n(i.quantity_value)])));
   const act = useAction();
-  const items = t.items.map((i) => ({ donation_item_id: i.donation_item_id, presented_quantity: qty[i.donation_item_id] || '0' }));
+  const items = t.items.filter((i) => (qty[i.donation_item_id] ?? '').trim() && Number(qty[i.donation_item_id]) !== 0).map((i) => ({ donation_item_id: i.donation_item_id, presented_quantity: qty[i.donation_item_id]!.trim() }));
   return (
     <div className="mt-3 space-y-3 rounded-lg border border-line p-3" data-testid={`otp-form-${t.id}`}>
-      <p className="text-sm font-semibold">Handover: enter the 6-digit code shown to the NGO, and the quantity you are handing over.</p>
-      {t.items.map((i) => <TextField key={i.donation_item_id} label={`${i.food_description} (${t.unit_code})`} inputMode="decimal" value={qty[i.donation_item_id]} onChange={(e) => setQty({ ...qty, [i.donation_item_id]: e.target.value })} data-testid={`otp-presented-${i.donation_item_id}`} />)}
+      <p className="text-sm font-semibold">Handover: enter the 6-digit code shown to the NGO, and the quantity you are handing over for each reserved item (leave blank if none).</p>
+      {t.items.map((i) => <TextField key={i.donation_item_id} label={`${i.food_description} (reserved ${n(i.reserved_quantity)} ${i.unit_code})`} inputMode="decimal" value={qty[i.donation_item_id]} onChange={(e) => setQty({ ...qty, [i.donation_item_id]: e.target.value })} data-testid={`otp-presented-${i.donation_item_id}`} />)}
       <TextField label="Handover code" inputMode="numeric" maxLength={6} value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))} data-testid="otp-code-input" />
       <ErrorBanner err={act.err} title="Handover not verified" />
-      <Button loading={act.busy} disabled={code.length !== 6} onClick={() => void act.run(`/volunteer/tasks/${t.id}/verify-otp`, { body: { code, items } }, onDone)} data-testid="otp-verify-button">Verify handover</Button>
+      <Button loading={act.busy} disabled={code.length !== 6 || items.length === 0} onClick={() => void act.run(`/volunteer/tasks/${t.id}/verify-otp`, { body: { code, items } }, onDone)} data-testid="otp-verify-button">Verify handover</Button>
     </div>
   );
 }
@@ -78,14 +83,15 @@ function TaskCard({ t, reload }: { t: Task; reload: () => void }) {
         <p><b>Window:</b> {fmtDate(t.available_from)} – {fmtDate(t.available_until)}</p>
         {t.pickup_notes && <p><b>Instructions:</b> {t.pickup_notes}</p>}
         <p><b>Deliver to:</b> {t.recipient.display_name} · {t.recipient.address} · {t.recipient.phone ?? '—'}</p>
-        <p className="text-ink-soft">{t.items.map((i) => `${i.food_description} ${n(i.quantity_value)}`).join(' · ')}</p>
+        <p className="text-ink-soft" data-testid={`task-reserved-items-${t.id}`}>{t.items.map((i) => `${i.food_description} ${n(i.reserved_quantity)} ${i.unit_code}`).join(' · ')}</p>
       </div>
+      <UnresolvedNotice t={t} />
       <div className="mt-3 flex flex-wrap gap-2">
         {t.status === 'ASSIGNED' && <><Button size="sm" variant="success" loading={act.busy} onClick={() => void act.run(`/volunteer/tasks/${t.id}/respond`, { body: { accept: true } }, reload)} data-testid={`task-accept-${t.id}`}>Accept task</Button><Button size="sm" variant="secondary" onClick={() => setDecline(true)} data-testid={`task-decline-${t.id}`}>Decline</Button></>}
-        {next && <Button size="sm" loading={act.busy} onClick={() => void act.run(`/volunteer/tasks/${t.id}/progress`, { body: { status: next } }, reload)} data-testid={`task-progress-${t.id}`}>Mark {humanize(next).toLowerCase()}</Button>}
+        {next && t.provenance_status === 'VERIFIED' && <Button size="sm" loading={act.busy} onClick={() => void act.run(`/volunteer/tasks/${t.id}/progress`, { body: { status: next } }, reload)} data-testid={`task-progress-${t.id}`}>Mark {humanize(next).toLowerCase()}</Button>}
       </div>
       <div className="mt-2"><ErrorBanner err={act.err} /></div>
-      {t.status === 'DELIVERED' && <OtpForm t={t} onDone={reload} />}
+      {t.status === 'DELIVERED' && t.provenance_status === 'VERIFIED' && <OtpForm t={t} onDone={reload} />}
       <TaskTimeline t={t} />
       <ReasonDialog open={decline} title="Decline this task?" confirmLabel="Decline" onClose={() => setDecline(false)} busy={act.busy} err={act.err} testId="task-decline-dialog" onConfirm={(reason) => void act.run(`/volunteer/tasks/${t.id}/respond`, { body: { accept: false, reason } }, () => { setDecline(false); reload(); })} />
     </Card>

@@ -1,3 +1,4 @@
+import { ReservedItemsLine } from './ReservedItemsLine';
 import { Link, useParams } from 'react-router-dom';
 import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
@@ -82,12 +83,13 @@ function Body({ c, orgId, reload }: { c: Connection; orgId?: string; reload: () 
             {al.donation.reference} · {al.quantity_value.replace(/\.?0+$/, '')} {al.unit_code}{' '}
             allocated
           </p>
-          {al.donation.items.map((i, n) => (
-            <p key={n} className="text-ink-soft">
-              {i.food_description} · {Number(i.quantity_value)} {i.unit_code} · use by{' '}
+          {al.reserved_items.map((i) => (
+            <p key={i.donation_item_id} className="text-ink-soft">
+              {i.food_description} · {Number(i.quantity_value)} {i.unit_code} reserved · use by{' '}
               {fmtDate(i.declared_use_by_at)}
             </p>
           ))}
+          {al.provenance_status === 'LEGACY_UNRESOLVED' && <ReservedItemsLine a={al} />}
           <p>
             Pickup window: {fmtDate(al.donation.available_from)} –{' '}
             {fmtDate(al.donation.available_until)}

@@ -9,6 +9,7 @@ import { newIdempotencyKey, fieldErrors, useApiQuery } from '../../lib/useApi';
 import { workspaceForOrgType } from '../../app/navigation';
 import { fromLocalInput } from '../donations/donationForm';
 import { fmtDate } from '../donations/labels';
+import { ReservedItemsLine } from './ReservedItemsLine';
 import type { FoodCategory, MeasurementUnit } from '../donations/types';
 import { isOperational, useActiveOrg } from '../organizations/ActiveOrgContext';
 import { SwitchContext } from '../system/WorkspacePendingPage';
@@ -299,6 +300,7 @@ function OfferRow({ a, orgId, reload }: { a: Allocation; orgId: string; reload: 
           {a.status === 'OFFERED' && a.expires_at && ` · respond by ${fmtDate(a.expires_at)}`}
         </p>
         {a.decision_reason && <p>Reason: {a.decision_reason}</p>}
+        <ReservedItemsLine a={a} />
       </div>
       <Badge
         tone={ALLOC_TONE[a.status]}
@@ -306,7 +308,7 @@ function OfferRow({ a, orgId, reload }: { a: Allocation; orgId: string; reload: 
         code={a.status}
         testId={`ngo-offer-status-${a.id}`}
       />
-      {a.status === 'OFFERED' && (
+      {a.status === 'OFFERED' && a.provenance_status === 'VERIFIED' && (
         <div className="flex gap-2">
           <Button
             size="sm"

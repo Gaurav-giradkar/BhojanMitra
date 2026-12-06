@@ -54,6 +54,12 @@ class OptionalReasonIn(BaseModel):
     reason: str | None = Field(default=None, max_length=2000)
 
 
+class AllocationItemIn(BaseModel):
+    model_config = _STRICT
+    donation_item_id: UUID
+    quantity_value: Decimal = _QTY
+
+
 class AllocationIn(BaseModel):
     model_config = _STRICT
     donation_id: UUID
@@ -63,6 +69,8 @@ class AllocationIn(BaseModel):
     reason: str = Field(min_length=1, max_length=2000)
     donation_category_code: str | None = Field(default=None, min_length=1, max_length=40)
     expires_in_minutes: int | None = Field(default=None, ge=5, le=2880)
+    # Exact donation items reserved; may be omitted only when the bucket holds exactly one item.
+    items: list[AllocationItemIn] | None = Field(default=None, min_length=1, max_length=50)
 
 
 class IncreaseIn(BaseModel):

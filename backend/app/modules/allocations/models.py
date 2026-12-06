@@ -3,7 +3,20 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, Numeric, String, Text, func, text
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Index,
+    Numeric,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.types import Uuid
@@ -17,6 +30,7 @@ WINDOW_STATUSES = ("ACTIVE", "CANCELLED")
 ALLOCATION_STATUSES = ("OFFERED", "ACCEPTED", "REJECTED", "WITHDRAWN", "EXPIRED")
 RESERVING = ("OFFERED", "ACCEPTED")
 COORDINATION_STATUSES = ("CONTACTS_SHARED", "PICKUP_ARRANGED", "HANDED_OVER")
+PROVENANCE_STATUSES = ("VERIFIED", "LEGACY_UNRESOLVED")
 
 
 class NgoFoodRequest(UUIDPrimaryKey, Timestamps, Base):
@@ -67,6 +81,8 @@ class Allocation(UUIDPrimaryKey, Timestamps, Base):
     __table_args__ = (
         CheckConstraint(_in("status", ALLOCATION_STATUSES), name="status"),
         CheckConstraint("quantity_value > 0", name="quantity_positive"),
+        CheckConstraint(_in("provenance_status", PROVENANCE_STATUSES), name="provenance_status"),
+        UniqueConstraint("id", "donation_id", name="uq_allocations_id_donation"),
         Index("uq_allocations_live_pair", "donation_id", "request_id", unique=True,
               postgresql_where=text("status IN ('OFFERED', 'ACCEPTED')")),  # fmt: skip
     )
@@ -89,6 +105,29 @@ class Allocation(UUIDPrimaryKey, Timestamps, Base):
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     decision_reason: Mapped[str | None] = mapped_column(Text)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
+    # LEGACY_UNRESOLVED: pre-provenance allocation whose donation items could not be proven; never guessed.
+    provenance_status: Mapped[str] = mapped_column(String(24), nullable=False, default="VERIFIED")
+
+
+class AllocationItemReservation(UUIDPrimaryKey, Base):
+    """Exact donation item and quantity reserved by an allocation; active while the allocation is OFFERED/ACCEPTED."""
+
+    __tablename__ = "allocation_item_reservations"
+    __table_args__ = (
+        CheckConstraint("quantity_value > 0", name="quantity_positive"),
+        UniqueConstraint("allocation_id", "donation_item_id", name="uq_allocation_item_reservations_allocation_item"),
+        ForeignKeyConstraint(["allocation_id", "donation_id"], ["allocations.id", "allocations.donation_id"],
+                             name="fk_allocation_item_reservations_allocation_donation"),  # fmt: skip
+        ForeignKeyConstraint(["donation_item_id", "donation_id"], ["donation_items.id", "donation_items.donation_id"],
+                             name="fk_allocation_item_reservations_item_donation"),  # fmt: skip
+        Index("ix_allocation_item_reservations_donation_item_id", "donation_item_id"),
+        Index("ix_allocation_item_reservations_allocation_id", "allocation_id"),
+    )
+    allocation_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    donation_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    donation_item_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    quantity_value: Mapped[Decimal] = mapped_column(Numeric(14, 3), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
 
 class FoodCategoryCompatibility(UUIDPrimaryKey, Timestamps, Base):
